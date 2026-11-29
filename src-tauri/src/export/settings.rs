@@ -80,6 +80,16 @@ pub struct PadOptions {
     pub color: String,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ConflictAction {
+    #[default]
+    CreateUnique,
+    Overwrite,
+    OverwriteIfChanged,
+    Skip,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportSettings {
@@ -90,6 +100,8 @@ pub struct ExportSettings {
     pub color_space: OutputColorSpace,
     #[serde(default)]
     pub hdr: bool,
+    #[serde(default = "default_hdr_headroom")]
+    pub hdr_headroom: f32,
     pub resize: Option<ResizeOptions>,
     #[serde(default)]
     pub border: Option<BorderOptions>,
@@ -112,7 +124,13 @@ pub struct ExportSettings {
     #[serde(default)]
     pub dpi: Option<u16>,
     #[serde(default)]
+    pub on_conflict: Option<ConflictAction>,
+    #[serde(default)]
     pub export_original: Option<OriginalExportOptions>,
+}
+
+fn default_hdr_headroom() -> f32 {
+    Headroom::DEFAULT_STOPS
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,7 +167,7 @@ impl ExportSettings {
         RenderOptions {
             output_space: self.color_space_for(output_format),
             headroom: if self.hdr_output(output_format) == Some(HdrOutput::Pq) {
-                Headroom::from_settings(settings)
+                Headroom::from_stops(self.hdr_headroom)
             } else {
                 Headroom::SDR
             },
@@ -164,7 +182,7 @@ impl ExportSettings {
         is_raw: bool,
     ) -> Option<RenderOptions> {
         (self.hdr_output(output_format) == Some(HdrOutput::GainMap)).then(|| RenderOptions {
-            headroom: Headroom::from_settings(settings),
+            headroom: Headroom::from_stops(self.hdr_headroom),
             ..self.render_options(output_format, settings, is_raw)
         })
     }
@@ -186,7 +204,7 @@ pub(crate) enum ExportAdjustmentsMode {
     GlobalOverride(Value),
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
 #[serde(rename_all = "camelCase")]
 pub enum WatermarkAnchor {
     TopLeft,
@@ -200,13 +218,54 @@ pub enum WatermarkAnchor {
     BottomRight,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatermarkAlign {
+    Start,
+    Center,
+    End,
+}
+
+impl WatermarkAnchor {
+    pub fn alignment(self) -> (WatermarkAlign, WatermarkAlign) {
+        use WatermarkAlign::{Center, End, Start};
+        match self {
+            Self::TopLeft => (Start, Start),
+            Self::TopCenter => (Center, Start),
+            Self::TopRight => (End, Start),
+            Self::CenterLeft => (Start, Center),
+            Self::Center => (Center, Center),
+            Self::CenterRight => (End, Center),
+            Self::BottomLeft => (Start, End),
+            Self::BottomCenter => (Center, End),
+            Self::BottomRight => (End, End),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TextWatermark {
+    pub text: String,
+    pub font: Option<String>,
+    pub weight: u16,
+    pub color: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum WatermarkSource {
+    Image { path: String },
+    Text(TextWatermark),
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct WatermarkSettings {
-    pub path: String,
+    pub source: WatermarkSource,
     pub anchor: WatermarkAnchor,
     pub scale: f32,
-    pub spacing: f32,
+    pub offset_x: f32,
+    pub offset_y: f32,
     pub opacity: f32,
 }
 

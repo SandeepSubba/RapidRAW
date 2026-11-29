@@ -1873,7 +1873,7 @@ mod tests {
     #[test]
     fn compress_scan_writes_jpeg_xl() {
         use super::ScanFormat;
-        jxl_oxide::integration::register_image_decoding_hook(); // lib.rs does this at app startup
+        jxl_image_rs_integration::register_image_decoding_hook(); // lib.rs does this at app startup
         let dir = std::env::temp_dir().join(format!("rr-jxl-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join(".rapidraw-scan.partial");

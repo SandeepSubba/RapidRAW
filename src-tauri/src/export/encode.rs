@@ -7,11 +7,11 @@ use crate::render::hdr::REFERENCE_WHITE_NITS;
 use image::codecs::png::PngEncoder;
 use image::{DynamicImage, GenericImageView, ImageEncoder};
 use jxl_encoder::{
-    ColorEncoding, ImageMetadata, LosslessConfig, LossyConfig, PixelLayout,
+    CIExy, ColorEncoding, CustomPrimaries, ImageMetadata, LosslessConfig, LossyConfig, PixelLayout,
+    Primaries, TransferFunction,
     api::{calibrated_jxl_quality, quality_to_distance},
 };
 use rayon::prelude::*;
-use std::borrow::Cow;
 #[cfg(not(target_os = "android"))]
 use std::fs;
 use std::io::Cursor;
@@ -151,6 +151,36 @@ pub fn mime_type_for_extension(extension: &str) -> &'static str {
     }
 }
 
+fn jxl_color_encoding(space: OutputColorSpace) -> ColorEncoding {
+    let rgb = space.rgb();
+    let xy = |point: glam::DVec2| CIExy {
+        x: point.x,
+        y: point.y,
+    };
+    let custom = |gamma: f32| ColorEncoding {
+        gamma: Some(1.0 / gamma),
+        ..ColorEncoding::with_custom_white_point_and_primaries(
+            xy(rgb.white),
+            CustomPrimaries {
+                red: xy(rgb.primaries[0]),
+                green: xy(rgb.primaries[1]),
+                blue: xy(rgb.primaries[2]),
+            },
+        )
+    };
+    match space {
+        OutputColorSpace::Srgb => ColorEncoding::srgb(),
+        OutputColorSpace::DisplayP3 => ColorEncoding::display_p3(),
+        OutputColorSpace::Rec2020 => ColorEncoding {
+            primaries: Primaries::Bt2100,
+            transfer_function: TransferFunction::Bt709,
+            ..ColorEncoding::srgb()
+        },
+        OutputColorSpace::AdobeRgb => custom(563.0 / 256.0),
+        OutputColorSpace::ProPhotoRgb => custom(1.8),
+    }
+}
+
 fn encode_hdr_jxl(image: &DynamicImage, quality: u8) -> Result<Vec<u8>, String> {
     const ENCODER_WHITE_NITS: f32 = 255.0;
     const MIN_DISTANCE: f32 = 0.1;
@@ -243,7 +273,7 @@ pub fn encode_image_to_bytes(
                         });
                     config
                         .encode_request(width, height, linear_layout)
-                        .with_metadata(&metadata)
+                        .with_color_encoding(jxl_color_encoding(color_space))
                         .encode(bytemuck::cast_slice(&linear))
                 }
                 .map_err(|e| format!("Failed to encode lossy JXL: {}", e))?
@@ -261,10 +291,7 @@ pub fn encode_image_to_bytes(
             return Ok(webp_data);
         }
         "jpg" | "jpeg" => {
-            let rgb_image = image
-                .as_rgb8()
-                .map_or_else(|| Cow::Owned(image.to_rgb8()), Cow::Borrowed);
-            let (width, height) = rgb_image.dimensions();
+            let (width, height) = image.dimensions();
             // The JPEG format itself tops out at 65535 on a side, which the
             // encoder surfaces as u16 dimensions. Refuse rather than truncate.
             let (width, height) = (
@@ -283,8 +310,19 @@ pub fn encode_image_to_bytes(
             if let Some(dpi) = export_settings.dpi {
                 encoder.set_density(jpeg_encoder::PixelDensity::dpi(dpi));
             }
+            // Encode RGBA/RGB buffers in place (alpha is ignored) instead of
+            // copying to a fresh RGB buffer — keeps export memory down.
+            let converted;
+            let (samples, color_type) = match image {
+                DynamicImage::ImageRgba8(rgba) => (rgba.as_raw(), jpeg_encoder::ColorType::Rgba),
+                DynamicImage::ImageRgb8(rgb) => (rgb.as_raw(), jpeg_encoder::ColorType::Rgb),
+                other => {
+                    converted = other.to_rgb8();
+                    (converted.as_raw(), jpeg_encoder::ColorType::Rgb)
+                }
+            };
             encoder
-                .encode(rgb_image.as_raw(), width, height, jpeg_encoder::ColorType::Rgb)
+                .encode(samples, width, height, color_type)
                 .map_err(|e| e.to_string())?;
         }
         "png" => {
@@ -359,6 +397,7 @@ mod tests {
             tiff_bit_depth: TiffBitDepth::Sixteen,
             color_space: Default::default(),
             hdr: false,
+            hdr_headroom: crate::render::hdr::Headroom::DEFAULT_STOPS,
             resize: None,
             border: None,
             pad: None,
@@ -372,6 +411,7 @@ mod tests {
             destination_type: None,
             subfolder: None,
             dpi: None,
+            on_conflict: None,
             export_original: None,
         };
         let bytes = encode_image_to_bytes(&image, "jpg", &settings, None).unwrap();

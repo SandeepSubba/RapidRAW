@@ -7,27 +7,17 @@ import {
   Scaling,
   Mouse,
   Touchpad,
+  Unplug,
 } from 'lucide-react';
-import { motion } from 'framer-motion';
-import clsx from 'clsx';
 import { useUser, useAuth, useClerk } from '@clerk/react';
 import { open } from '@tauri-apps/plugin-shell';
 import { useTranslation } from 'react-i18next';
 import Button from '../../ui/Button';
 import Text from '../../ui/Text';
 import { TextColors, TextVariants, TextWeights } from '../../../types/typography';
-import { formatKeyCode, KeybindDefinition, normalizeCombo } from '../../../utils/keyboardUtils';
-
-export interface DataActionItemProps {
-  buttonAction(): void;
-  buttonText: string;
-  description: any;
-  disabled?: boolean;
-  icon: any;
-  isProcessing: boolean;
-  message: string;
-  title: string;
-}
+import { formatCombo, getDefaultCombo, KeybindDefinition, normalizeCombo } from '../../../utils/keyboardUtils';
+import SegmentedControl from '../../ui/SegmentedControl';
+import { TooltipLabel } from './SettingItem';
 
 export interface KeybindRowProps {
   def: KeybindDefinition;
@@ -41,13 +31,6 @@ export interface KeybindRowProps {
   step?: number;
   defaultStep?: number;
   onStepChange?: (step: number) => void;
-}
-
-export interface SettingItemProps {
-  children: any;
-  description?: string;
-  label: string;
-  status?: string | null;
 }
 
 export const KeybindRow = ({
@@ -117,17 +100,13 @@ export const KeybindRow = ({
   }, [step]);
 
   const displayCombo =
-    currentCombo !== undefined
-      ? currentCombo.length
-        ? currentCombo
-        : null
-      : def.defaultCombo.length
-        ? def.defaultCombo
-        : null;
+    currentCombo !== undefined ? (currentCombo.length ? currentCombo : null) : getDefaultCombo(def, osPlatform);
 
   return (
     <div className="flex justify-between items-center py-2 gap-4">
-      <Text variant={TextVariants.label}>{t(def.description as any)}</Text>
+      <Text variant={TextVariants.label}>
+        <TooltipLabel tooltip={def.tooltip && t(def.tooltip)}>{t(def.description as any)}</TooltipLabel>
+      </Text>
       <div className="flex items-center gap-3 shrink-0">
         {onStepChange && (
           <div className="flex items-center gap-1.5">
@@ -173,7 +152,7 @@ export const KeybindRow = ({
               className={`px-2 py-1 font-sans bg-bg-primary border rounded-md cursor-pointer hover:border-accent transition-colors ${isConflicting ? 'border-yellow-400' : 'border-border-color'}`}
             >
               {displayCombo ? (
-                displayCombo.map((k) => formatKeyCode(k, osPlatform)).join(' + ')
+                formatCombo(displayCombo, osPlatform)
               ) : (
                 <span className="text-text-secondary italic">{t('settings.controls.notAssigned')}</span>
               )}
@@ -186,58 +165,6 @@ export const KeybindRow = ({
   );
 };
 
-export const SettingItem = ({ children, description, label, status }: SettingItemProps) => (
-  <div>
-    <Text variant={TextVariants.heading} className="block mb-2">
-      {label}
-    </Text>
-    {children}
-    {description && (
-      <Text variant={TextVariants.small} className="mt-2">
-        {description}
-      </Text>
-    )}
-    {status && (
-      <Text variant={TextVariants.small} className="mt-1">
-        {status}
-      </Text>
-    )}
-  </div>
-);
-
-export const DataActionItem = ({
-  buttonAction,
-  buttonText,
-  description,
-  disabled = false,
-  icon,
-  isProcessing,
-  message,
-  title,
-}: DataActionItemProps) => {
-  const { t } = useTranslation();
-
-  return (
-    <div className="pb-8 border-b border-border-color last:border-b-0 last:pb-0">
-      <Text variant={TextVariants.heading} className="mb-2">
-        {title}
-      </Text>
-      <Text variant={TextVariants.small} className="mb-3">
-        {description}
-      </Text>
-      <Button variant="destructive" onClick={buttonAction} disabled={isProcessing || disabled}>
-        {icon}
-        {isProcessing ? t('settings.data.statuses.processing') : buttonText}
-      </Button>
-      {message && (
-        <Text color={TextColors.accent} className="mt-3">
-          {message}
-        </Text>
-      )}
-    </div>
-  );
-};
-
 interface AiProviderSwitchProps {
   selectedProvider: string;
   onProviderChange: (provider: string) => void;
@@ -246,45 +173,18 @@ interface AiProviderSwitchProps {
 export const AiProviderSwitch = ({ selectedProvider, onProviderChange }: AiProviderSwitchProps) => {
   const { t } = useTranslation();
 
+  // ponytail: cloud stays hidden in the fork (no cloud sign-in wired); add it back with the Cloud decision.
   const aiProviders = useMemo(
     () => [
       { id: 'cpu', label: t('settings.processing.ai.providers.cpu'), icon: Cpu },
       { id: 'ai-connector', label: t('settings.processing.ai.providers.aiConnector'), icon: Server },
-      //{ id: 'cloud', label: t('settings.processing.ai.providers.cloud'), icon: Cloud },
+      { id: 'ai-free', label: t('settings.processing.ai.providers.aiFree'), icon: Unplug },
     ],
     [t],
   );
 
   return (
-    <div className="relative flex w-full p-1 bg-bg-primary rounded-md border border-border-color">
-      {aiProviders.map((provider) => (
-        <button
-          key={provider.id}
-          onClick={() => onProviderChange(provider.id)}
-          className={clsx(
-            'relative flex-1 flex items-center justify-center gap-2 px-3 py-1.5 text-sm font-medium rounded-md transition-colors',
-            {
-              'text-text-primary hover:bg-surface': selectedProvider !== provider.id,
-              'text-button-text': selectedProvider === provider.id,
-            },
-          )}
-          style={{ WebkitTapHighlightColor: 'transparent' }}
-        >
-          {selectedProvider === provider.id && (
-            <motion.span
-              layoutId="ai-provider-switch-bubble"
-              className="absolute inset-0 z-0 bg-accent"
-              style={{ borderRadius: 6 }}
-              transition={{ type: 'spring', bounce: 0.2, duration: 0.6 }}
-            />
-          )}
-          <span className="relative z-10 flex items-center">
-            <provider.icon size={16} className="mr-2" />
-            {provider.label}
-          </span>
-        </button>
-      ))}
-    </div>
+    <SegmentedControl variant="outlined" options={aiProviders} value={selectedProvider} onChange={onProviderChange} />
   );
 };
 
@@ -387,43 +287,13 @@ export const CanvasInputModeSwitch = ({ mode, onModeChange }: CanvasInputModeSwi
 
   const canvasInputModes = useMemo(
     () => [
-      { id: 'mouse', label: t('settings.controls.modes.mouse'), icon: Mouse },
-      { id: 'trackpad', label: t('settings.controls.modes.trackpad'), icon: Touchpad },
+      { id: 'mouse' as const, label: t('settings.controls.modes.mouse'), icon: Mouse },
+      { id: 'trackpad' as const, label: t('settings.controls.modes.trackpad'), icon: Touchpad },
     ],
     [t],
   );
 
-  return (
-    <div className="relative flex w-full p-1 bg-bg-primary rounded-md border border-border-color">
-      {canvasInputModes.map((item) => (
-        <button
-          key={item.id}
-          onClick={() => onModeChange(item.id as 'mouse' | 'trackpad')}
-          className={clsx(
-            'relative flex-1 flex items-center justify-center gap-2 px-3 py-1.5 text-sm font-medium rounded-md transition-colors',
-            {
-              'text-text-primary hover:bg-surface': mode !== item.id,
-              'text-button-text': mode === item.id,
-            },
-          )}
-          style={{ WebkitTapHighlightColor: 'transparent' }}
-        >
-          {mode === item.id && (
-            <motion.span
-              layoutId="canvas-input-mode-switch-bubble"
-              className="absolute inset-0 z-0 bg-accent"
-              style={{ borderRadius: 6 }}
-              transition={{ type: 'spring', bounce: 0.2, duration: 0.6 }}
-            />
-          )}
-          <span className="relative z-10 flex items-center">
-            <item.icon size={16} className="mr-2" />
-            {item.label}
-          </span>
-        </button>
-      ))}
-    </div>
-  );
+  return <SegmentedControl variant="outlined" options={canvasInputModes} value={mode} onChange={onModeChange} />;
 };
 
 interface PreviewModeSwitchProps {
@@ -436,41 +306,21 @@ export const PreviewModeSwitch = ({ mode, onModeChange }: PreviewModeSwitchProps
 
   const previewModes = useMemo(
     () => [
-      { id: 'static', label: t('settings.processing.modes.static'), icon: ImageIcon },
-      { id: 'dynamic', label: t('settings.processing.modes.dynamic'), icon: Scaling },
+      {
+        id: 'static' as const,
+        label: t('settings.processing.modes.static'),
+        icon: ImageIcon,
+        tooltip: t('settings.processing.staticDesc'),
+      },
+      {
+        id: 'dynamic' as const,
+        label: t('settings.processing.modes.dynamic'),
+        icon: Scaling,
+        tooltip: t('settings.processing.dynamicDesc'),
+      },
     ],
     [t],
   );
 
-  return (
-    <div className="relative flex w-full p-1 bg-bg-primary rounded-md border border-border-color">
-      {previewModes.map((item) => (
-        <button
-          key={item.id}
-          onClick={() => onModeChange(item.id as 'static' | 'dynamic')}
-          className={clsx(
-            'relative flex-1 flex items-center justify-center gap-2 px-3 py-1.5 text-sm font-medium rounded-md transition-colors',
-            {
-              'text-text-primary hover:bg-surface': mode !== item.id,
-              'text-button-text': mode === item.id,
-            },
-          )}
-          style={{ WebkitTapHighlightColor: 'transparent' }}
-        >
-          {mode === item.id && (
-            <motion.span
-              layoutId="preview-mode-switch-bubble"
-              className="absolute inset-0 z-0 bg-accent"
-              style={{ borderRadius: 6 }}
-              transition={{ type: 'spring', bounce: 0.2, duration: 0.6 }}
-            />
-          )}
-          <span className="relative z-10 flex items-center">
-            <item.icon size={16} className="mr-2" />
-            {item.label}
-          </span>
-        </button>
-      ))}
-    </div>
-  );
+  return <SegmentedControl variant="outlined" options={previewModes} value={mode} onChange={onModeChange} />;
 };

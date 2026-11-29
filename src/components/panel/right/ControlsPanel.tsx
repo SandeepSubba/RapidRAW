@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { RotateCcw, Copy, ClipboardPaste, PencilSparkles, ChartArea, LayoutList, ChevronDown } from 'lucide-react';
+import { RotateCcw, PencilSparkles, ChartArea, LayoutList, ChevronDown } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import clsx from 'clsx';
 import { useTranslation } from 'react-i18next';
@@ -7,6 +7,7 @@ import CollapsibleSection from '../../ui/CollapsibleSection';
 import AdjustmentSection from '../../adjustments/AdjustmentSection';
 import ConnectedWaveform from '../editor/ConnectedWaveform';
 import Resizer from '../../ui/Resizer';
+import PanelHeader from '../../ui/PanelHeader';
 import AdjustmentSectionsSubMenu from './AdjustmentSectionsSubMenu';
 import {
   ActiveTools,
@@ -20,7 +21,8 @@ import {
 } from '../../../utils/adjustments';
 import { invoke } from '@tauri-apps/api/core';
 import { useContextMenu } from '../../../context/ContextMenuContext';
-import { AutoAdjustOptions, OPTION_SEPARATOR, Orientation, resolveAutoAdjust } from '../../../types/ui';
+import { AutoAdjustOptions, OPTION_SEPARATOR, Option, Orientation, resolveAutoAdjust } from '../../../types/ui';
+import { sectionMenuOptions } from '../../../utils/sectionMenu';
 import { Invokes } from '../../../types/invokes';
 import Switch from '../../ui/Switch';
 import Text from '../../ui/Text';
@@ -34,6 +36,7 @@ import { getOpenImageDefaults } from '../../../utils/developDefaults';
 import { useUIStore } from '../../../store/useUIStore';
 import { buildAutoAdjustModeOptions, useEditorActions } from '../../../hooks/useEditorActions';
 import { useWaveformControls } from '../../../hooks/useWaveformControls';
+import { useShortcut } from '../../../hooks/useShortcuts';
 import type { ParseKeys } from 'i18next';
 
 const AUTO_TOOLS: Array<Exclude<keyof AutoAdjustOptions, 'strength' | 'keepLook'>> = [
@@ -230,10 +233,11 @@ export default function Controls() {
   const closeAutoOptions = useCallback(() => setIsAutoOptionsOpen(false), []);
   const isTetherActive = useTetherStore((s) => s.isActive);
   const [isTetherOpen, setIsTetherOpen] = useState(true);
+  const analyticsShortcut = useShortcut('toggle_analytics');
   const { showContextMenu } = useContextMenu();
   const { isResizingWaveform, onToggleWaveform, setActiveWaveformChannel, handleWaveformResize } =
     useWaveformControls();
-  const { setAdjustments, handleAutoAdjustments, handleLutSelect, setLutPreviewOverride } = useEditorActions();
+  const { setAdjustments, handleAutoAdjustments, handleLutSelect } = useEditorActions();
 
   const { appSettings, theme } = useSettingsStore(
     useShallow((state) => ({
@@ -402,26 +406,14 @@ export default function Controls() {
       }));
     };
 
-    const isPasteAllowed = copiedSectionAdjustments && copiedSectionAdjustments.section === sectionName;
     const translatedSection = t(`editor.adjustments.sections.${sectionName}` as ParseKeys);
-
-    const pasteLabel = copiedSectionAdjustments
-      ? t('editor.adjustments.actions.pasteLabel', { section: translatedSection })
-      : t('editor.adjustments.actions.pasteSettings');
-
-    const options: any = [
-      {
-        label: t('editor.adjustments.actions.copySectionSettings', { section: translatedSection }),
-        icon: Copy,
-        onClick: handleCopy,
-      },
-      { label: pasteLabel, icon: ClipboardPaste, onClick: handlePaste, disabled: !isPasteAllowed },
-      { type: OPTION_SEPARATOR },
-      {
-        label: t('editor.adjustments.actions.resetSectionSettings', { section: translatedSection }),
-        icon: RotateCcw,
-        onClick: handleReset,
-      },
+    const options: Array<Option> = [
+      ...sectionMenuOptions(t, translatedSection, {
+        copy: handleCopy,
+        paste: handlePaste,
+        canPaste: () => copiedSectionAdjustments?.section === sectionName,
+        reset: handleReset,
+      }),
       { type: OPTION_SEPARATOR },
       {
         label: t('editor.adjustments.actions.customizePanels'),
@@ -435,9 +427,8 @@ export default function Controls() {
 
   return (
     <div className="flex flex-col h-full">
-      <div className="p-3 flex justify-between items-center shrink-0 border-b border-surface relative">
-        <Text variant={TextVariants.title}>{t('editor.adjustments.title')}</Text>
-        <div className="flex items-center gap-1">
+      <div className="relative shrink-0">
+        <PanelHeader title={t('editor.adjustments.title')}>
           <div className="flex items-center rounded-full hover:bg-surface transition-colors">
             <button
               className="p-2 pr-1 rounded-l-full disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
@@ -463,9 +454,6 @@ export default function Controls() {
               <ChevronDown size={14} />
             </button>
           </div>
-          <AnimatePresence>
-            {isAutoOptionsOpen && <AutoAdjustOptionsPopover onClose={closeAutoOptions} />}
-          </AnimatePresence>
           <button
             className={clsx(
               'p-2 rounded-full transition-colors',
@@ -473,6 +461,7 @@ export default function Controls() {
             )}
             onClick={onToggleWaveform}
             data-tooltip={t('editor.adjustments.tooltips.toggleAnalytics')}
+            {...analyticsShortcut}
           >
             <ChartArea size={18} />
           </button>
@@ -484,11 +473,15 @@ export default function Controls() {
           >
             <RotateCcw size={18} />
           </button>
-        </div>
+        </PanelHeader>
+        {/* Anchored to the header wrapper so the popover spans the panel width. */}
+        <AnimatePresence>
+          {isAutoOptionsOpen && <AutoAdjustOptionsPopover onClose={closeAutoOptions} />}
+        </AnimatePresence>
       </div>
 
       <AnimatePresence initial={false}>
-        {isWaveformVisible && (
+        {isWaveformVisible && selectedImage && (
           <motion.div
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: waveformHeight || 256, opacity: 1 }}
@@ -546,7 +539,6 @@ export default function Controls() {
                     setAdjustments={setAdjustments}
                     theme={theme}
                     handleLutSelect={handleLutSelect}
-                    onLutHover={setLutPreviewOverride}
                     appSettings={appSettings}
                     asShotWhiteBalance={selectedImage.asShotWhiteBalance}
                     isWbPickerActive={isWbPickerActive}

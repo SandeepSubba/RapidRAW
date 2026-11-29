@@ -9,7 +9,7 @@ use rawler::Orientation;
 use rayon::prelude::*;
 use wgpu::util::DeviceExt;
 
-use crate::decode::gpu_fallback::{Load, on_gpu};
+use crate::decode::gpu_fallback::{Load, on_gpu, scoped};
 use crate::render::color_space::{GamutCompression, compression_uniform, with_shader_prelude};
 use crate::render::gpu::context::DecodeGpu;
 use crate::render::image_processing::into_rgb32f_parallel;
@@ -32,7 +32,6 @@ const PLATEAU_SHARE: u32 = 5000;
 
 const HIGHLIGHTS: u32 = 1;
 const DENOISE: u32 = 2;
-const SHARPEN: u32 = 4;
 const COLOR: u32 = 8;
 
 const ENTRIES: &[&str] = &[
@@ -51,7 +50,6 @@ const ENTRIES: &[&str] = &[
     "nr_filter",
     "nr_upsample",
     "nr_core",
-    "sh_luma",
     "md_sample",
     "md_hist",
     "md_pick",
@@ -71,7 +69,6 @@ pub struct Finish {
     pub camera: Option<Camera>,
     pub orientation: Orientation,
     pub denoise: f32,
-    pub sharpen: f32,
 }
 
 #[repr(C)]
@@ -93,15 +90,16 @@ struct Params {
 }
 
 struct Kernels {
-    device: Arc<wgpu::Device>,
     bind_layout: wgpu::BindGroupLayout,
     pipelines: HashMap<&'static str, wgpu::ComputePipeline>,
 }
 
-static KERNELS: Mutex<Option<Kernels>> = Mutex::new(None);
+type Built = (Arc<wgpu::Device>, Result<Kernels, String>);
+
+static KERNELS: Mutex<Option<Built>> = Mutex::new(None);
 
 impl Kernels {
-    fn new(device: &Arc<wgpu::Device>) -> Self {
+    fn new(device: &wgpu::Device) -> Self {
         let buffer = |binding, ty, dynamic| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -143,33 +141,43 @@ impl Kernels {
                     layout: Some(&layout),
                     module: &module,
                     entry_point: Some(entry),
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        zero_initialize_workgroup_memory: false,
+                        ..Default::default()
+                    },
                     cache: None,
                 });
                 (entry, pipeline)
             })
             .collect();
         Self {
-            device: Arc::clone(device),
             bind_layout,
             pipelines,
         }
     }
 }
 
-fn with_kernels<T>(device: &Arc<wgpu::Device>, f: impl FnOnce(&Kernels) -> T) -> T {
+fn with_kernels<T>(device: &Arc<wgpu::Device>, f: impl FnOnce(&Kernels) -> Result<T>) -> Result<T> {
     let mut guard = KERNELS.lock().unwrap_or_else(|e| e.into_inner());
     if guard
         .as_ref()
-        .is_some_and(|kernels| !Arc::ptr_eq(&kernels.device, device))
+        .is_some_and(|(owner, _)| !Arc::ptr_eq(owner, device))
     {
         *guard = None;
     }
-    f(guard.get_or_insert_with(|| Kernels::new(device)))
+    let (_, kernels) = guard.get_or_insert_with(|| {
+        let kernels = scoped(device, || Ok(Kernels::new(device)));
+        (Arc::clone(device), kernels.map_err(|e| e.to_string()))
+    });
+    f(kernels.as_ref().map_err(|e| anyhow!("{}", e))?)
 }
 
-pub fn warm(device: &Arc<wgpu::Device>) {
-    with_kernels(device, |_| ());
+pub fn forget() {
+    *KERNELS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+pub fn warm(device: &Arc<wgpu::Device>) -> Result<()> {
+    with_kernels(device, |_| Ok(()))
 }
 
 fn orientation_code(orientation: Orientation) -> u32 {
@@ -257,14 +265,11 @@ fn layout(w: u32, h: u32, finish: &Finish) -> Layout {
         (w, h)
     };
     let denoise = finish.denoise > 0.0;
-    let sharpen_samples = oh.div_ceil(16) * ow.div_ceil(5);
-    let sharpen = finish.sharpen > 0.0 && sharpen_samples > 0;
     let highlights = finish.camera.is_some();
 
     let mut flags = 0;
     flags |= if highlights { HIGHLIGHTS | COLOR } else { 0 };
     flags |= if denoise { DENOISE } else { 0 };
-    flags |= if sharpen { SHARPEN } else { 0 };
 
     let cell = (w.max(h) / 1024).clamp(1, 8);
     let gw = w.div_ceil(cell);
@@ -317,7 +322,6 @@ fn layout(w: u32, h: u32, finish: &Finish) -> Layout {
         2 * quarter_samples,
         core_samples,
         full_samples,
-        sharpen_samples,
     ]
     .into_iter()
     .max()
@@ -349,8 +353,7 @@ fn layout(w: u32, h: u32, finish: &Finish) -> Layout {
     let quarter_widen = plane(qpadded, denoise);
     let quarter_fr = plane(qunpadded, denoise);
     let quarter_fb = plane(qunpadded, denoise);
-    let luma = plane(ow as u64 * oh as u64, sharpen);
-    let samples = plane(max_samples as u64, denoise || sharpen);
+    let samples = plane(max_samples as u64, denoise);
 
     let (wb, neutral, matrix, comp, clamp_limit) = match finish.camera {
         Some(camera) => (
@@ -379,7 +382,7 @@ fn layout(w: u32, h: u32, finish: &Finish) -> Layout {
         comp,
         amounts: [
             finish.denoise.min(1.0),
-            finish.sharpen,
+            0.0,
             0.25 * (cell * cell) as f32,
             0.5 * support * support,
         ],
@@ -390,7 +393,7 @@ fn layout(w: u32, h: u32, finish: &Finish) -> Layout {
             [half_widen, ref_r, ref_b, half_fr],
             [quarter_q, quarter_cr, quarter_cb, half_fb],
             [quarter_rel, quarter_widen, quarter_fr, quarter_fb],
-            [luma, samples, 0, 0],
+            [samples, 0, 0, 0],
         ],
         cells,
         pyr,
@@ -441,10 +444,6 @@ fn layout(w: u32, h: u32, finish: &Finish) -> Layout {
         plan.median(4, 4, core_samples);
         plan.grid("nr_core", [0; 4], hw, hh);
         plan.median(5, 5, full_samples);
-    }
-    if sharpen {
-        plan.grid("sh_luma", [0; 4], ow, oh);
-        plan.median(6, 6, sharpen_samples);
     }
 
     Layout {
@@ -542,8 +541,8 @@ pub fn finish_rgb(data: &[[f32; 3]], width: u32, height: u32, finish: &Finish) -
     .unwrap_or_else(|| cpu::finish(data, width as usize, height as usize, finish))
 }
 
-pub fn enhance(image: DynamicImage, denoise: f32, sharpen: f32) -> DynamicImage {
-    if denoise <= 0.0 && sharpen <= 0.0 {
+pub fn enhance(image: DynamicImage, denoise: f32) -> DynamicImage {
+    if denoise <= 0.0 {
         return image;
     }
     let image = into_rgb32f_parallel(image);
@@ -556,7 +555,6 @@ pub fn enhance(image: DynamicImage, denoise: f32, sharpen: f32) -> DynamicImage 
             camera: None,
             orientation: Orientation::Normal,
             denoise: denoise.max(0.0),
-            sharpen: sharpen.max(0.0),
         },
     );
     DynamicImage::ImageRgb32F(enhanced)

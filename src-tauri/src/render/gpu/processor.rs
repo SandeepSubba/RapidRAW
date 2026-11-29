@@ -11,8 +11,7 @@ use crate::app::state::{AnalyticsConfig, AnalyticsJob, GpuImageEntry};
 use crate::render::analytics::{AnalyticsFrame, AnalyticsPixels};
 use crate::render::gpu::context::GpuContext;
 use crate::render::gpu::pipelines::{
-    ALL_SHADER_FEATURES, GpuPipelines, HighPrecisionPipeline, high_precision_shader_source,
-    shader_features,
+    ALL_SHADER_FEATURES, GpuPipelines, HighPrecisionPipeline, output_shader_source, shader_features,
 };
 use crate::render::uniforms::{AllAdjustments, MAX_MASKS};
 
@@ -24,7 +23,7 @@ pub struct Roi {
     pub height: u32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RenderOutputPrecision {
     #[default]
     EightBit,
@@ -38,10 +37,10 @@ impl RenderOutputPrecision {
     }
 
     pub fn texture_format(self) -> wgpu::TextureFormat {
-        if self.is_high() {
-            wgpu::TextureFormat::Rgba16Float
-        } else {
-            wgpu::TextureFormat::Rgba8Unorm
+        match self {
+            Self::EightBit => wgpu::TextureFormat::Rgba8Unorm,
+            Self::SixteenBit => wgpu::TextureFormat::Rgba16Uint,
+            Self::Float => wgpu::TextureFormat::Rgba16Float,
         }
     }
 }
@@ -64,6 +63,64 @@ fn read_texture_data_roi(
     size: wgpu::Extent3d,
     bytes_per_pixel: u32,
 ) -> Result<Vec<u8>, String> {
+    let unpadded_bytes_per_row = (bytes_per_pixel * size.width) as usize;
+    read_texture_rows(
+        device,
+        queue,
+        texture,
+        origin,
+        size,
+        bytes_per_pixel,
+        |mapped, padded_bytes_per_row| {
+            if padded_bytes_per_row == unpadded_bytes_per_row {
+                mapped.to_vec()
+            } else {
+                let mut unpadded_data =
+                    Vec::with_capacity(unpadded_bytes_per_row * size.height as usize);
+                for chunk in mapped.chunks(padded_bytes_per_row) {
+                    unpadded_data.extend_from_slice(&chunk[..unpadded_bytes_per_row]);
+                }
+                unpadded_data
+            }
+        },
+    )
+}
+
+pub(crate) fn read_buffer<T>(
+    context: &GpuContext,
+    buffer: &wgpu::Buffer,
+    consume: impl FnOnce(&[u8]) -> T,
+) -> Result<T, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+    context
+        .device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })
+        .map_err(|e| e.to_string())?;
+    rx.recv()
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let data = consume(&buffer.slice(..).get_mapped_range());
+    buffer.unmap();
+    Ok(data)
+}
+
+pub(crate) fn read_texture_rows<T>(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    origin: wgpu::Origin3d,
+    size: wgpu::Extent3d,
+    bytes_per_pixel: u32,
+    consume: impl FnOnce(&[u8], usize) -> T,
+) -> Result<T, String> {
     let unpadded_bytes_per_row = bytes_per_pixel * size.width;
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let padded_bytes_per_row = (unpadded_bytes_per_row + align - 1) & !(align - 1);
@@ -115,16 +172,7 @@ fn read_texture_data_roi(
 
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mapped = buffer_slice.get_mapped_range();
-        let data = if padded_bytes_per_row == unpadded_bytes_per_row {
-            mapped.to_vec()
-        } else {
-            let mut unpadded_data =
-                Vec::with_capacity((unpadded_bytes_per_row * size.height) as usize);
-            for chunk in mapped.chunks(padded_bytes_per_row as usize) {
-                unpadded_data.extend_from_slice(&chunk[..unpadded_bytes_per_row as usize]);
-            }
-            unpadded_data
-        };
+        let data = consume(&mapped, padded_bytes_per_row as usize);
         drop(mapped);
         output_buffer.unmap();
         data
@@ -180,7 +228,7 @@ struct GfParams {
     radius: u32,
     is_raw: u32,
     eps: f32,
-    _pad: f32,
+    footage: u32,
 }
 
 pub struct GpuProcessor {
@@ -194,11 +242,12 @@ pub struct GpuProcessor {
         )>,
     >,
 
-    high_precision_tile: std::sync::OnceLock<HighPrecisionTile>,
+    high_precision_tile: std::sync::Mutex<Option<Arc<HighPrecisionTile>>>,
     tile_output_size: wgpu::Extent3d,
     adjustments_buffer: wgpu::Buffer,
     mask_cache: std::sync::Mutex<Option<MaskCache>>,
     motion_cache: std::sync::Mutex<Vec<(u64, Arc<MotionBlurred>)>>,
+    pixelate_cache: std::sync::Mutex<Vec<(u64, Arc<GpuImageEntry>)>>,
     motion_grain: std::sync::Mutex<Vec<(u64, f32)>>,
     lut_cache: std::sync::Mutex<Option<LutCache>>,
     ping_pong_view: wgpu::TextureView,
@@ -217,7 +266,7 @@ pub struct GpuProcessor {
     pub readback_pool: ReadbackPool,
 }
 
-type ReadbackPool = Arc<std::sync::Mutex<Vec<wgpu::Buffer>>>;
+pub type ReadbackPool = Arc<std::sync::Mutex<Vec<wgpu::Buffer>>>;
 
 const READBACK_POOL_SIZE: usize = 3;
 
@@ -227,6 +276,60 @@ fn recycle_readback_buffer(pool: &ReadbackPool, buffer: wgpu::Buffer) {
         pool.remove(0);
     }
     pool.push(buffer);
+}
+
+pub fn copy_to_readback(
+    device: &wgpu::Device,
+    pool: &ReadbackPool,
+    encoder: &mut wgpu::CommandEncoder,
+    texture: &wgpu::Texture,
+    origin: (u32, u32),
+    size: (u32, u32),
+    bytes_per_pixel: u32,
+) -> (wgpu::Buffer, usize) {
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let padded_bytes_per_row = (bytes_per_pixel * size.0 + align - 1) & !(align - 1);
+    let buffer_size = (padded_bytes_per_row * size.1) as u64;
+    let pooled = {
+        let mut pool = pool.lock().unwrap_or_else(|e| e.into_inner());
+        pool.iter()
+            .position(|buffer| buffer.size() == buffer_size)
+            .map(|index| pool.swap_remove(index))
+    };
+    let buffer = pooled.unwrap_or_else(|| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Async Analytics Readback Buffer"),
+            size: buffer_size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        })
+    });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: origin.0,
+                y: origin.1,
+                z: 0,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded_bytes_per_row),
+                rows_per_image: Some(size.1),
+            },
+        },
+        wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        },
+    );
+    (buffer, padded_bytes_per_row as usize)
 }
 
 pub struct PooledReadback {
@@ -380,6 +483,7 @@ impl GpuProcessor {
                 .pipelines
                 .get_or_init(|| Arc::new(GpuPipelines::new(device))),
         );
+        crate::render::gpu::fallback::gpu_started(context.backend);
 
         let blur_params_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Blur Params Buffer"),
@@ -474,11 +578,12 @@ impl GpuProcessor {
             pipelines,
             blur_params_buffer,
             light_cache: std::sync::Mutex::new(None),
-            high_precision_tile: std::sync::OnceLock::new(),
+            high_precision_tile: std::sync::Mutex::new(None),
             tile_output_size: clamped_tile_size,
             adjustments_buffer,
             mask_cache: std::sync::Mutex::new(None),
             motion_cache: std::sync::Mutex::new(Vec::new()),
+            pixelate_cache: std::sync::Mutex::new(Vec::new()),
             motion_grain: std::sync::Mutex::new(Vec::new()),
             lut_cache: std::sync::Mutex::new(None),
             ping_pong_view,
@@ -501,6 +606,7 @@ impl GpuProcessor {
         width: u32,
         height: u32,
         is_raw: u32,
+        footage: bool,
     ) -> GuidedTextures {
         let device = &self.context.device;
         let queue = &self.context.queue;
@@ -543,7 +649,7 @@ impl GpuProcessor {
                     radius,
                     is_raw,
                     eps,
-                    _pad: 0.0,
+                    footage: footage as u32,
                 }),
                 usage: wgpu::BufferUsages::UNIFORM,
             })
@@ -1090,7 +1196,7 @@ impl GpuProcessor {
                 }
             }
         };
-        let pipelines = self.pipelines.motion_blur.get_or_init(|| {
+        let pipelines = self.context.motion_blur.get_or_init(|| {
             crate::effects::motion_blur::MotionBlurPipelines::new(&self.context.device)
         });
         let depth = motion.depth.as_deref().map(|map| {
@@ -1115,8 +1221,13 @@ impl GpuProcessor {
         else {
             return Ok(None);
         };
-        let guided =
-            self.build_guided_coeffs(&output.view, input.width, input.height, input.is_raw);
+        let guided = self.build_guided_coeffs(
+            &output.view,
+            input.width,
+            input.height,
+            input.is_raw,
+            input.footage,
+        );
         let blurred = Arc::new(MotionBlurred {
             entry: GpuImageEntry {
                 id: NEXT_GPU_IMAGE_ID.fetch_add(1, Ordering::Relaxed),
@@ -1127,6 +1238,7 @@ impl GpuProcessor {
                 haze_view: guided.haze,
                 airlight_view: guided.airlight,
                 is_raw: input.is_raw,
+                footage: input.footage,
                 width: input.width,
                 height: input.height,
                 transform_key: input.transform_key,
@@ -1141,6 +1253,64 @@ impl GpuProcessor {
             cache.push((key, Arc::clone(&blurred)));
         }
         Ok(Some(blurred))
+    }
+
+    pub fn pixelated(
+        &self,
+        input: &GpuImageEntry,
+        request: &RenderRequest,
+        mask_view: &wgpu::TextureView,
+    ) -> Result<Option<Arc<GpuImageEntry>>, String> {
+        let layers =
+            (request.mask_bitmaps.len() as u32).min(mask_view.texture().depth_or_array_layers());
+        let size = (input.width, input.height);
+        let Some(pixelation) =
+            crate::effects::pixelate::Pixelation::new(&request.adjustments, size, layers)
+        else {
+            return Ok(None);
+        };
+        let key = request
+            .mask_cache_key
+            .map(|mask_key| pixelation.cache_key(input.id, mask_key));
+        let mut cache = self
+            .pixelate_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((_, entry)) = key.and_then(|key| cache.iter().find(|(k, _)| *k == key)) {
+            return Ok(Some(Arc::clone(entry)));
+        }
+        let output = crate::render::gpu::compute::encode(&self.context, |enc| {
+            pixelation.encode(enc, &input.texture_view, size, mask_view)
+        })?;
+        let guided = self.build_guided_coeffs(
+            &output.view,
+            input.width,
+            input.height,
+            input.is_raw,
+            input.footage,
+        );
+        let entry = Arc::new(GpuImageEntry {
+            id: NEXT_GPU_IMAGE_ID.fetch_add(1, Ordering::Relaxed),
+            texture: output.texture.clone(),
+            texture_view: output.view.clone(),
+            gf_coeffs_view: guided.coeffs,
+            tone_base_view: guided.tone_base,
+            haze_view: guided.haze,
+            airlight_view: guided.airlight,
+            is_raw: input.is_raw,
+            footage: input.footage,
+            width: input.width,
+            height: input.height,
+            transform_key: input.transform_key,
+            source_identity: input.source_identity,
+        });
+        if let Some(key) = key {
+            if cache.len() >= GPU_IMAGE_CACHE_ENTRIES {
+                cache.remove(0);
+            }
+            cache.push((key, Arc::clone(&entry)));
+        }
+        Ok(Some(entry))
     }
 
     fn lut_view(&self, lut: &Arc<Lut>) -> (wgpu::TextureView, wgpu::Sampler) {
@@ -1197,9 +1367,13 @@ impl GpuProcessor {
         (view, sampler)
     }
 
-    fn main_pipeline_for(&self, high_precision: bool, features: u32) -> wgpu::ComputePipeline {
-        let (generic, shader, layout) = if high_precision {
-            let hp = self.high_precision_pipeline();
+    fn main_pipeline_for(
+        &self,
+        precision: RenderOutputPrecision,
+        features: u32,
+    ) -> wgpu::ComputePipeline {
+        let (generic, shader, layout) = if precision.is_high() {
+            let hp = self.high_precision_pipeline(precision);
             (&hp.pipeline, &hp.shader, &hp.layout)
         } else {
             (
@@ -1212,7 +1386,7 @@ impl GpuProcessor {
             return generic.clone();
         }
 
-        let key = (high_precision, features);
+        let key = (precision, features);
         let mut pipelines = self
             .pipelines
             .specialized_pipelines
@@ -1232,7 +1406,7 @@ impl GpuProcessor {
         let specialized_pipelines = Arc::clone(&self.pipelines.specialized_pipelines);
         std::thread::spawn(move || {
             let mut constants = vec![("FEATURES", features as f64)];
-            if high_precision {
+            if precision.is_high() {
                 constants.push(("HIGH_PRECISION_OUTPUT", 1.0));
             }
             let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -1252,23 +1426,6 @@ impl GpuProcessor {
                 .insert(key, Some(pipeline));
         });
         generic.clone()
-    }
-
-    pub fn readback_buffer(&self, size: u64) -> wgpu::Buffer {
-        let pooled = {
-            let mut pool = self.readback_pool.lock().unwrap_or_else(|e| e.into_inner());
-            pool.iter()
-                .position(|buffer| buffer.size() == size)
-                .map(|index| pool.swap_remove(index))
-        };
-        pooled.unwrap_or_else(|| {
-            self.context.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Async Analytics Readback Buffer"),
-                size,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            })
-        })
     }
 
     pub fn display_textures(&self, format: wgpu::TextureFormat) -> Arc<DisplayTextures> {
@@ -1306,12 +1463,68 @@ impl GpuProcessor {
         created
     }
 
-    fn high_precision_pipeline(&self) -> &HighPrecisionPipeline {
-        self.pipelines.high_precision_pipeline.get_or_init(|| {
+    #[cfg(test)]
+    pub(crate) fn warm_all_shaders(&self) {
+        let sixteen_bit = self.high_precision_pipeline(RenderOutputPrecision::SixteenBit);
+        let float = self.high_precision_pipeline(RenderOutputPrecision::Float);
+        self.hsl_probe_pipeline();
+        self.context.motion_blur.get_or_init(|| {
+            crate::effects::motion_blur::MotionBlurPipelines::new(&self.context.device)
+        });
+        if self.context.shares_one_gl_context() {
+            return;
+        }
+        let variants = [
+            (
+                false,
+                &self.pipelines.main_shader_module,
+                &self.pipelines.main_pipeline_layout,
+            ),
+            (true, &sixteen_bit.shader, &sixteen_bit.layout),
+            (true, &float.shader, &float.layout),
+        ];
+        let feature_sets = std::iter::once(0).chain(crate::render::gpu::pipelines::SHADER_FEATURES);
+        for (is_high_precision, shader, layout) in variants {
+            for features in feature_sets.clone() {
+                let mut constants = vec![("FEATURES", features as f64)];
+                if is_high_precision {
+                    constants.push(("HIGH_PRECISION_OUTPUT", 1.0));
+                }
+                let _ =
+                    self.context
+                        .device
+                        .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                            label: Some("Specialized Compute Pipeline"),
+                            layout: Some(layout),
+                            module: shader,
+                            entry_point: Some("main"),
+                            compilation_options: wgpu::PipelineCompilationOptions {
+                                constants: &constants,
+                                ..Default::default()
+                            },
+                            cache: None,
+                        });
+            }
+        }
+    }
+
+    fn high_precision_pipeline(&self, precision: RenderOutputPrecision) -> &HighPrecisionPipeline {
+        let slot = if precision == RenderOutputPrecision::SixteenBit {
+            &self.pipelines.sixteen_bit_pipeline
+        } else {
+            &self.pipelines.float_pipeline
+        };
+        slot.get_or_init(|| {
             let device = &self.context.device;
+            let mut entries = self.pipelines.main_bgl_entries.clone();
+            entries[1].ty = wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: precision.texture_format(),
+                view_dimension: wgpu::TextureViewDimension::D2,
+            };
             let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("High Precision Main BGL"),
-                entries: &self.pipelines.high_precision_entries,
+                entries: &entries,
             });
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("High Precision Pipeline Layout"),
@@ -1320,7 +1533,7 @@ impl GpuProcessor {
             });
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("High Precision Image Processing Shader"),
-                source: wgpu::ShaderSource::Wgsl(high_precision_shader_source().into()),
+                source: wgpu::ShaderSource::Wgsl(output_shader_source(precision).into()),
             });
             let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("High Precision Compute Pipeline"),
@@ -1360,26 +1573,34 @@ impl GpuProcessor {
         })
     }
 
-    fn high_precision_tile(&self) -> &HighPrecisionTile {
-        self.high_precision_tile.get_or_init(|| {
-            let texture = self
-                .context
-                .device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some("High Precision Tile Output Texture"),
-                    size: self.tile_output_size,
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba16Float,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::STORAGE_BINDING
-                        | wgpu::TextureUsages::COPY_SRC,
-                    view_formats: &[],
-                });
-            let view = texture.create_view(&Default::default());
-            HighPrecisionTile { texture, view }
-        })
+    fn high_precision_tile(&self, format: wgpu::TextureFormat) -> Arc<HighPrecisionTile> {
+        let mut tile = self
+            .high_precision_tile
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = tile.as_ref().filter(|t| t.texture.format() == format) {
+            return Arc::clone(existing);
+        }
+        *tile = None;
+        let texture = self
+            .context
+            .device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("High Precision Tile Output Texture"),
+                size: self.tile_output_size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::STORAGE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+        let view = texture.create_view(&Default::default());
+        let created = Arc::new(HighPrecisionTile { texture, view });
+        *tile = Some(Arc::clone(&created));
+        created
     }
 
     fn light_maps(
@@ -1431,18 +1652,15 @@ impl GpuProcessor {
 
         let high_precision_tile = output_precision
             .is_high()
-            .then(|| self.high_precision_tile());
+            .then(|| self.high_precision_tile(output_precision.texture_format()));
         let output_pipeline = if request.hsl_probe {
             self.hsl_probe_pipeline().clone()
         } else {
-            self.main_pipeline_for(
-                high_precision_tile.is_some(),
-                shader_features(&request.adjustments),
-            )
+            self.main_pipeline_for(output_precision, shader_features(&request.adjustments))
         };
         let (output_bgl, output_tile_texture, output_tile_view, bytes_per_pixel) =
-            if let Some(high_precision_tile) = high_precision_tile {
-                let hp = self.high_precision_pipeline();
+            if let Some(high_precision_tile) = &high_precision_tile {
+                let hp = self.high_precision_pipeline(output_precision);
                 (
                     &hp.bgl,
                     &high_precision_tile.texture,

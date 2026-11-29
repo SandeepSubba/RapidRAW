@@ -3,10 +3,8 @@ use crate::decode::white_balance::{self, WhiteBalance};
 use crate::masks::generation::MaskDefinition;
 use crate::render::adjustment_utils::{effective_baseline_exposure, is_tool_active};
 use crate::render::color_space::{
-    OutputColorSpace, OutputTransform, TransferCurve, compression_uniform, srgb_decode,
-    working_to_srgb,
+    OutputTransform, TransferCurve, compression_uniform, srgb_decode, working_to_srgb,
 };
-use crate::render::hdr::Headroom;
 use crate::render::options::RenderOptions;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Vec2, Vec3};
@@ -173,9 +171,9 @@ pub struct GlobalAdjustments {
     pub wb_rgb_to_lms_matrix: GpuMat3,
     pub wb_lms_to_rgb_matrix: GpuMat3,
 
-    _pad_cg1: f32,
-    _pad_cg2: f32,
-    _pad_cg3: f32,
+    pub source_peak: f32,
+    pub grain_shift_x: f32,
+    pub grain_shift_y: f32,
     _pad_cg4: f32,
     pub color_grading_shadows: ColorGradeSettings,
     pub color_grading_midtones: ColorGradeSettings,
@@ -198,7 +196,7 @@ pub struct GlobalAdjustments {
     pub red_curve_count: u32,
     pub green_curve_count: u32,
     pub blue_curve_count: u32,
-    _pad_end1: f32,
+    pub pixelate: f32,
     _pad_end2: f32,
     _pad_end3: f32,
     _pad_end4: f32,
@@ -209,6 +207,7 @@ pub struct GlobalAdjustments {
     pub sharpness_threshold: f32,
 
     pub monochrome: MonochromeSettings,
+    pub frame_view: [[f32; 4]; 2],
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Pod, Zeroable, Default)]
@@ -250,7 +249,8 @@ pub struct MaskAdjustments {
     pub color_grading_blending: f32,
     pub color_grading_balance: f32,
     pub skin_smoothing_scale: f32,
-    _pad6: f32,
+    // Rust-only (read by the pixelate pass); occupies shader.wgsl's `_pad6` slot.
+    pub pixelate: f32,
 
     pub hsl: [HslColor; 8],
     pub luma_curve: [Point; 16],
@@ -595,10 +595,15 @@ fn get_global_adjustments_from_json(
     is_raw: bool,
     white_balance_gains: [f32; 3],
     baseline_exposure: f32,
-    tonemapper_override: Option<u32>,
-    output_space: OutputColorSpace,
-    headroom: Headroom,
+    render: RenderOptions,
+    source_peak: f32,
 ) -> GlobalAdjustments {
+    let RenderOptions {
+        tonemapper_override,
+        output_space,
+        headroom,
+        ..
+    } = render;
     let is_visible = |tool: &str| is_tool_active(js_adjustments, tool);
 
     let get_val = |tool: &str, key: &str, scale: f32, default: Option<f64>| -> f32 {
@@ -859,9 +864,9 @@ fn get_global_adjustments_from_json(
         wb_rgb_to_lms_matrix: mat3_to_gpu_mat3(rgb_to_lms),
         wb_lms_to_rgb_matrix: mat3_to_gpu_mat3(rgb_to_lms.inverse()),
 
-        _pad_cg1: 0.0,
-        _pad_cg2: 0.0,
-        _pad_cg3: 0.0,
+        source_peak,
+        grain_shift_x: 0.0,
+        grain_shift_y: 0.0,
         _pad_cg4: 0.0,
         color_grading_shadows: if color_grading_visible {
             parse_color_grade_settings(&cg_obj["shadows"])
@@ -916,7 +921,7 @@ fn get_global_adjustments_from_json(
         red_curve_count: red_points.len() as u32,
         green_curve_count: green_points.len() as u32,
         blue_curve_count: blue_points.len() as u32,
-        _pad_end1: 0.0,
+        pixelate: get_val("pixelate", "pixelateAmount", 1.0, None),
         _pad_end2: 0.0,
         _pad_end3: 0.0,
         _pad_end4: 0.0,
@@ -940,6 +945,7 @@ fn get_global_adjustments_from_json(
         } else {
             MonochromeSettings::default()
         },
+        frame_view: [[0.0; 4]; 2],
     }
 }
 
@@ -1078,7 +1084,7 @@ fn get_mask_adjustments_from_json(
             0.0
         },
         skin_smoothing_scale: get_val("presence", "skinSmoothingScale", SCALES.skin_smoothing_scale),
-        _pad6: 0.0,
+        pixelate: get_val("pixelate", "pixelateAmount", 1.0),
 
         hsl: if color_mixer_visible {
             parse_hsl_adjustments(&adj.get("hsl").cloned().unwrap_or_default())
@@ -1134,9 +1140,8 @@ pub fn get_all_adjustments_from_json(
         is_raw,
         white_balance::adaptation_log_gains(as_shot.white_balance, target_white_balance),
         effective_baseline_exposure(js_adjustments, as_shot, render.baseline),
-        render.tonemapper_override,
-        render.output_space,
-        render.headroom,
+        render,
+        as_shot.source_peak,
     );
     let mut mask_adjustments = [MaskAdjustments::default(); MAX_MASKS];
     let mut mask_count = 0;
@@ -1177,8 +1182,8 @@ mod layout_tests {
     /// shaders/shader.wgsl. Update them together with the shader.
     #[test]
     fn uniform_sizes_match_the_shader() {
-        assert_eq!(std::mem::size_of::<GlobalAdjustments>(), 2160);
+        assert_eq!(std::mem::size_of::<GlobalAdjustments>(), 2192);
         assert_eq!(std::mem::size_of::<MaskAdjustments>(), 1368);
-        assert_eq!(std::mem::size_of::<AllAdjustments>(), 45952);
+        assert_eq!(std::mem::size_of::<AllAdjustments>(), 45984);
     }
 }

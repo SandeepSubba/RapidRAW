@@ -413,6 +413,7 @@ pub async fn start_external_edit(
         tiff_bit_depth,
         color_space: Default::default(),
         hdr: false,
+        hdr_headroom: crate::render::hdr::Headroom::DEFAULT_STOPS,
         resize: None,
         keep_metadata: true,
         preserve_timestamps: false,
@@ -426,6 +427,7 @@ pub async fn start_external_edit(
         border: None,
         pad: None,
         dpi: None,
+        on_conflict: None,
         export_original: None,
     };
 

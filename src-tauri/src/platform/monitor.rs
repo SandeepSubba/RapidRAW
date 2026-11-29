@@ -46,6 +46,13 @@ pub fn tag_surface(surface: &wgpu::Surface, tag: SurfaceTag) {
     platform::tag_surface(surface, tag);
 }
 
+pub fn watch_screen_changes(app_handle: &tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    platform::watch_screen_changes(app_handle);
+    #[cfg(not(target_os = "macos"))]
+    let _ = app_handle;
+}
+
 #[cfg(target_os = "windows")]
 mod platform {
     use super::{HdrDisplay, MonitorState, SurfaceTag, SystemColor, WideGamut};
@@ -284,13 +291,17 @@ mod platform {
 mod platform {
     use super::{HdrDisplay, MonitorState, SurfaceTag, SystemColor, WideGamut};
     use crate::render::color_space::OutputColorSpace;
-    use objc2::msg_send;
+    use block2::RcBlock;
     use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_app_kit::NSApplicationDidChangeScreenParametersNotification;
     use objc2_core_graphics::{
         CGColorSpace, kCGColorSpaceAdobeRGB1998, kCGColorSpaceDisplayP3,
         kCGColorSpaceExtendedLinearSRGB, kCGColorSpaceITUR_2020, kCGColorSpaceROMMRGB,
         kCGColorSpaceSRGB,
     };
+    use objc2_foundation::{NSNotification, NSNotificationCenter};
+    use std::ptr::NonNull;
     use wgpu::rwh::{HasWindowHandle, RawWindowHandle};
 
     const DISPLAY_GAMUT_P3: isize = 2;
@@ -319,9 +330,17 @@ mod platform {
                         screen,
                         maximumPotentialExtendedDynamicRangeColorComponentValue
                     ];
+                    let current_headroom: f64 =
+                        msg_send![screen, maximumExtendedDynamicRangeColorComponentValue];
+                    let headroom = if current_headroom > 1.0 {
+                        current_headroom
+                    } else {
+                        potential_headroom
+                    };
+                    let headroom = ((headroom.log2() * 4.0).round() / 4.0).exp2();
                     (potential_headroom > 1.0).then_some(HdrDisplay {
                         white_scale: 1.0,
-                        headroom: potential_headroom as f32,
+                        headroom: headroom as f32,
                     })
                 })
                 .flatten();
@@ -338,6 +357,22 @@ mod platform {
             };
             Some(MonitorState { hdr, color })
         }
+    }
+
+    pub fn watch_screen_changes(app_handle: &tauri::AppHandle) {
+        let app_handle = app_handle.clone();
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+            crate::render::gpu::display::request_display_refresh(&app_handle);
+        });
+        let observer = unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(NSApplicationDidChangeScreenParametersNotification),
+                None,
+                None,
+                &block,
+            )
+        };
+        std::mem::forget(observer);
     }
 
     pub fn tag_surface(surface: &wgpu::Surface, tag: SurfaceTag) {
@@ -358,17 +393,21 @@ mod platform {
                 .render_layer()
                 .lock()
                 .setColorspace(color_space.as_deref());
+            unsafe {
+                let () = msg_send![class!(CATransaction), flush];
+            }
         }
     }
 }
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use super::{MonitorState, SurfaceTag, SystemColor, WideGamut};
+    use super::{HdrDisplay, MonitorState, SurfaceTag, SystemColor, WideGamut};
     use std::collections::HashMap;
     use std::path::PathBuf;
     use std::sync::{LazyLock, Mutex};
     use std::time::{Duration, Instant};
+    use tauri::Manager;
     use zbus::blocking::{Connection, Proxy};
     use zbus::zvariant::OwnedObjectPath;
 
@@ -376,7 +415,6 @@ mod platform {
     const COLORD_PATH: &str = "/org/freedesktop/ColorManager";
     const COLORD_DEVICE: &str = "org.freedesktop.ColorManager.Device";
     const COLORD_PROFILE: &str = "org.freedesktop.ColorManager.Profile";
-    const LOOKUP_TIMEOUT: Duration = Duration::from_millis(500);
     const LOOKUP_INTERVAL: Duration = Duration::from_secs(5);
 
     fn colord_profile(model: Option<&str>) -> Option<PathBuf> {
@@ -417,36 +455,63 @@ mod platform {
         (!filename.is_empty()).then(|| PathBuf::from(filename))
     }
 
-    fn assigned_profile(window: &tauri::WebviewWindow) -> Option<PathBuf> {
-        type Lookups = HashMap<String, (Instant, Option<PathBuf>)>;
-        static LATEST: LazyLock<Mutex<Lookups>> = LazyLock::new(Default::default);
-        let mut latest = LATEST.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((checked_at, profile)) = latest.get(window.label())
-            && checked_at.elapsed() < LOOKUP_INTERVAL
-        {
-            return profile.clone();
+    #[derive(Default)]
+    struct Lookup {
+        checked_at: Option<Instant>,
+        running: bool,
+        profile: Option<PathBuf>,
+    }
+
+    static LOOKUPS: LazyLock<Mutex<HashMap<String, Lookup>>> = LazyLock::new(Default::default);
+
+    fn finish_lookup(window: &tauri::WebviewWindow, profile: Option<PathBuf>) {
+        let mut lookups = LOOKUPS.lock().unwrap_or_else(|e| e.into_inner());
+        let lookup = lookups.entry(window.label().to_string()).or_default();
+        lookup.running = false;
+        lookup.checked_at = Some(Instant::now());
+        let changed = lookup.profile != profile;
+        lookup.profile = profile;
+        drop(lookups);
+        if changed {
+            crate::render::gpu::display::request_display_refresh(window.app_handle());
         }
-        let label = window.label().to_string();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let window = window.clone();
-        std::thread::spawn(move || {
-            let model = window
-                .current_monitor()
-                .ok()
-                .flatten()
-                .and_then(|monitor| monitor.name().cloned());
-            let _ = tx.send(colord_profile(model.as_deref()));
-        });
-        let profile = rx.recv_timeout(LOOKUP_TIMEOUT).ok().flatten();
-        latest.insert(label, (Instant::now(), profile.clone()));
-        profile
+    }
+
+    fn assigned_profile(window: &tauri::WebviewWindow) -> Option<PathBuf> {
+        let mut lookups = LOOKUPS.lock().unwrap_or_else(|e| e.into_inner());
+        let lookup = lookups.entry(window.label().to_string()).or_default();
+        if !lookup.running
+            && lookup
+                .checked_at
+                .is_none_or(|checked_at| checked_at.elapsed() >= LOOKUP_INTERVAL)
+        {
+            lookup.running = true;
+            let window = window.clone();
+            std::thread::spawn(move || {
+                let model = window
+                    .current_monitor()
+                    .ok()
+                    .flatten()
+                    .and_then(|monitor| monitor.name().cloned());
+                finish_lookup(&window, colord_profile(model.as_deref()));
+            });
+        }
+        lookup.profile.clone()
     }
 
     pub fn query(
         window: &tauri::WebviewWindow,
-        _want_hdr: bool,
+        want_hdr: bool,
         want_color: bool,
     ) -> Option<MonitorState> {
+        let hdr = want_hdr
+            .then(|| crate::platform::wayland_subsurface::hdr_headroom(window.label()))
+            .flatten()
+            .filter(|&headroom| headroom > 1.0)
+            .map(|headroom| HdrDisplay {
+                white_scale: 1.0,
+                headroom,
+            });
         let color = if !want_color {
             SystemColor::Unmanaged
         } else if crate::platform::wayland_subsurface::compositor_manages_color() {
@@ -454,7 +519,7 @@ mod platform {
         } else {
             assigned_profile(window).map_or(SystemColor::Unmanaged, SystemColor::Profile)
         };
-        Some(MonitorState { hdr: None, color })
+        Some(MonitorState { hdr, color })
     }
 
     pub fn tag_surface(_surface: &wgpu::Surface, _tag: SurfaceTag) {}

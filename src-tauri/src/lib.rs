@@ -33,11 +33,12 @@ mod metadata;
 mod platform;
 mod render;
 mod retouch;
+mod video;
 
 use std::collections::HashMap;
 #[cfg(target_os = "macos")]
 use std::sync::atomic::Ordering;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -45,6 +46,9 @@ use std::time::Duration;
 use tauri::Manager;
 use tokio::sync::Mutex as TokioMutex;
 
+use crate::adjustments::lut_processing::{
+    LUT_CACHE_BUDGET_BYTES, LutCache, SWATCH_LUT_CACHE_BUDGET_BYTES,
+};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::app::launch_request::emit_launch_request;
 use crate::app::launch_request::{
@@ -52,7 +56,7 @@ use crate::app::launch_request::{
     resolve_gui_launch_paths, set_process_exit_code,
 };
 use crate::app::logging::setup_logging;
-use crate::app::settings::{AppSettings, load_settings, save_settings};
+use crate::app::settings::{AppSettings, load_settings};
 #[cfg(not(target_os = "android"))]
 use crate::app::state::WindowState;
 use crate::app::state::{
@@ -223,9 +227,14 @@ pub fn run() {
             tauri::WindowEvent::Destroyed if window.label() == platform::viewer_window::VIEWER_LABEL => {
                 platform::viewer_window::handle_viewer_destroyed(window.app_handle())
             }
+            tauri::WindowEvent::Destroyed if window.label() == "main" => {
+                platform::viewer_window::close_viewer_later(window.app_handle())
+            }
             _ => {}
         })
         .setup(move |app| {
+            platform::monitor::watch_screen_changes(app.handle());
+
             #[cfg(feature = "tether-usb")]
             {
                 std::thread::spawn(|| {
@@ -284,7 +293,7 @@ pub fn run() {
                 crate::ai::upscale::initialize_cache_dir(&cache_dir);
                 crate::effects::maps::initialize_cache_dir(cache_dir.clone());
                 crate::metadata::exif_cache::initialize_cache_dir(cache_dir.clone());
-                crate::app::storage::initialize_thumbnail_cache(cache_dir);
+                crate::app::storage::initialize_caches(cache_dir);
             }
 
             {
@@ -296,15 +305,11 @@ pub fn run() {
                 });
             }
 
-            let config_dir = app_handle.path().app_config_dir().expect("Failed to get config dir");
-            let crash_flag_path = config_dir.join(".gpu_init_crash_flag");
-
-            {
-                let state = app.state::<AppState>();
-                *state.gpu_crash_flag_path.lock().unwrap() = Some(crash_flag_path.clone());
+            if let Ok(config_dir) = app_handle.path().app_config_dir() {
+                let _ = std::fs::remove_file(config_dir.join(".gpu_init_crash_flag"));
             }
 
-            let mut settings: AppSettings = load_settings(app_handle.clone()).unwrap_or_default();
+            let settings: AppSettings = load_settings(app_handle.clone()).unwrap_or_default();
 
             {
                 let state = app.state::<AppState>();
@@ -313,42 +318,48 @@ pub fn run() {
             }
             crate::app::storage::apply_cache_limits(&settings);
 
-            // The fallback used to be announced with log::warn! here, before
-            // setup_logging() — so it never reached app.log, and the switch to
-            // OpenGL happened silently. A forced close during the ~1 s GPU init
-            // leaves the flag behind too, and OpenGL can leave the native layer
-            // blank in a maximized window (the "see-through canvas"). Keep the
-            // reason until logging is up, then log it and tell the user.
-            let mut gpu_fallback_notice: Option<String> = None;
-            if crash_flag_path.exists() {
-                gpu_fallback_notice = Some(
-                    "GPU setup didn't finish the last time RapidRAW ran (a crash or a forced close), so the \
-                     processing backend was switched to OpenGL for safety. OpenGL can leave the image display \
-                     blank or see-through, especially in a maximized window. If that happens, set Settings > \
-                     Processing Backend back to Auto."
-                        .to_string(),
-                );
-                settings.processing_backend = Some("gl".to_string());
-                let _ = save_settings(settings.clone(), app_handle.clone());
-                let _ = std::fs::remove_file(&crash_flag_path);
-            }
+            let backend =
+                render::gpu::fallback::choose_backend(settings.processing_backend.as_deref());
+            // Fork: choose_backend() logs before setup_logging(), so the fallback
+            // never reached app.log and the switch happened silently. Keep a notice
+            // until logging is up, then log it and tell the user (OpenGL can leave
+            // the native layer blank in a maximized window — "see-through canvas").
+            let explicit_backend = settings
+                .processing_backend
+                .as_deref()
+                .filter(|b| *b != "auto");
+            let gpu_fallback_notice: Option<String> = backend
+                .as_deref()
+                .filter(|b| Some(*b) != explicit_backend)
+                .map(|b| {
+                    format!(
+                        "GPU setup didn't finish the last time RapidRAW ran (a crash or a forced close), so \
+                         the {} processing backend is used for now. If the image display is blank or \
+                         see-through, reset the GPU fallback in Settings > Processing Backend.",
+                        b
+                    )
+                });
 
             adjustments::lens_correction::init_lensfun_db(&app_handle);
 
+            #[cfg(target_os = "linux")]
+            let webkit_transport = platform::linux_graphics::configure_webkit_transport(
+                settings.linux_gpu_optimization.unwrap_or(false),
+            );
+
             unsafe {
-                if let Some(backend) = &settings.processing_backend
-                    && backend != "auto" {
-                        std::env::set_var("WGPU_BACKEND", backend);
-                    }
+                if let Some(backend) = &backend {
+                    std::env::set_var("WGPU_BACKEND", backend);
+                }
 
                 #[cfg(target_os = "linux")]
                 {
                     if settings.linux_gpu_optimization.unwrap_or(false) {
-                        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-                        std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
                         std::env::set_var("NODEVICE_SELECT", "1");
                     }
                 }
+
+                std::env::set_var("ORT_DISABLE_TELEMETRY", "1");
 
                 #[cfg(not(target_os = "android"))]
                 {
@@ -380,22 +391,24 @@ pub fn run() {
                 *app.state::<AppState>().gpu_fallback_notice.lock().unwrap() = Some(notice);
             }
 
-            if let Some(backend) = &settings.processing_backend
-                && backend != "auto" {
-                    log::info!("Applied processing backend setting: {}", backend);
-                }
+            if let Some(backend) = &backend {
+                log::info!("Applied processing backend: {}", backend);
+            }
 
             #[cfg(target_os = "linux")]
-            if settings.linux_gpu_optimization.unwrap_or(false) {
-                log::info!("Applied Linux Compatibility Mode (forced software compositing).");
-            } else {
+            {
+                log::info!(
+                    "WebKitGTK {}, buffer transport: {:?}",
+                    platform::linux_graphics::webkit_version(),
+                    webkit_transport
+                );
                 log::info!(
                     "Wayland Nvidia quirk status: {:?}",
                     tauri_plugin_wayland_nvidia_quirk::status()
                 );
             }
 
-            jxl_oxide::integration::register_image_decoding_hook();
+            jxl_image_rs_integration::register_image_decoding_hook();
 
             match launch_req {
                 LaunchRequest::HeadlessExport(session) => {
@@ -673,7 +686,6 @@ pub fn run() {
         })
         .manage(AppState {
             window_setup_complete: AtomicBool::new(false),
-            gpu_crash_flag_path: Mutex::new(None),
             gpu_fallback_notice: Mutex::new(None),
             original_image: Mutex::new(None),
             cached_preview: Mutex::new(None),
@@ -686,11 +698,11 @@ pub fn run() {
             ai_init_lock: TokioMutex::new(()),
             active_ai_tasks: Mutex::new(HashMap::new()),
             export_task_token: Arc::new(Mutex::new(None)),
-            hdr_result: Arc::new(Mutex::new(None)),
-            panorama_result: Arc::new(Mutex::new(None)),
-            focus_stack_result: Arc::new(Mutex::new(None)),
+            merge_session: Arc::new(Mutex::new(None)),
+            merge_generation: Arc::new(AtomicU64::new(0)),
             indexing_task_handle: Mutex::new(None),
-            lut_cache: Mutex::new(HashMap::new()),
+            lut_cache: Mutex::new(LutCache::new(LUT_CACHE_BUDGET_BYTES)),
+            swatch_lut_cache: Mutex::new(LutCache::new(SWATCH_LUT_CACHE_BUDGET_BYTES)),
             initial_file_path: Mutex::new(None),
             pending_edit_session: Mutex::new(None),
             thumbnail_cancellation_token: Arc::new(AtomicBool::new(false)),
@@ -704,6 +716,7 @@ pub fn run() {
             thumbnail_source_cache: Mutex::new(HashMap::new()),
             load_image_generation: Arc::new(AtomicUsize::new(0)),
             uncropped_preview_generation: Arc::new(AtomicUsize::new(0)),
+            image_load_epoch: AtomicUsize::new(0),
             full_warped_cache: Mutex::new(None),
             full_warped_build_lock: Mutex::new(()),
             wgpu_presented_generation: AtomicUsize::new(usize::MAX),
@@ -724,11 +737,15 @@ pub fn run() {
                 session: ViewerSession::default(),
             }),
         })
+        .manage(video::VideoState::default())
+        .manage(crate::video::jobs::JobManager::default())
         // Fork: folder-watch + USB tethering and the SANE film scanner.
         .manage(integrations::tethering::TetherState::default())
         .manage(integrations::tethering::usb::UsbCameraState::default())
         .manage(integrations::scanning::ScanState::default())
         .invoke_handler(tauri::generate_handler![
+            render::gpu::fallback::get_gpu_fallbacks,
+            render::gpu::fallback::reset_gpu_fallback,
             // ---- Fork commands ----
             ai::assistant::assistant_chat,
             ai::assistant::assistant_list_models,
@@ -788,8 +805,10 @@ pub fn run() {
             app::logging::take_gpu_fallback_notice,
             app::logging::frontend_log,
             merge::save_collage,
-            merge::hdr::merge_hdr,
-            merge::hdr::save_hdr,
+            merge::start_merge,
+            merge::update_merge_preview,
+            merge::save_merge,
+            merge::discard_merge,
             adjustments::lut_processing::load_and_parse_lut,
             adjustments::lut_processing::list_luts,
             adjustments::lut_processing::import_luts,
@@ -800,6 +819,7 @@ pub fn run() {
             library::file_ops::save_temp_file,
             render::commands::get_image_dimensions,
             platform::main_window::frontend_ready,
+            platform::haptics::haptic,
             library::thumbnails::cancel_thumbnail_generation,
             render::commands::update_wgpu_transform,
             render::commands::release_original_preview,
@@ -808,6 +828,7 @@ pub fn run() {
             platform::viewer_window::set_viewer_view,
             platform::viewer_window::get_viewer_info,
             platform::viewer_window::get_viewer_frame,
+            platform::viewer_window::release_viewer_video,
             render::commands::sample_hsl_mixer_area,
             platform::android::resolve_android_content_uri_name,
             render::cache_utils::clear_session_caches,
@@ -842,21 +863,19 @@ pub fn run() {
             ai::commands::cancel_ai_task,
             retouch::inpainting::invoke_generative_replace_with_mask_def,
             retouch::inpainting::generate_manual_cleanup_patch,
+            retouch::inpainting::find_clone_source,
             retouch::inpainting::generate_liquify_patch,
             retouch::inpainting::generate_retouch_patch,
-            merge::focus_stacking::stitch_focus_stack,
-            merge::focus_stacking::save_focus_stack,
             decode::image_loader::load_image,
             decode::image_loader::is_image_cached,
             decode::image_preload::preload_images,
-            merge::panorama::stitch_panorama,
-            merge::panorama::save_panorama,
-            merge::panorama::update_panorama_preview,
-            merge::panorama::discard_panorama,
             export::export_images,
             export::resolve_export_file_stem,
             export::tasks::cancel_export,
             export::size_estimate::estimate_export_sizes,
+            export::watermark::load_watermark_preview,
+            render::text::system_fonts,
+            render::text::font_weights,
             integrations::edit_in::edit_in_app,
             integrations::edit_in::cancel_edit_in_app,
             adjustments::auto_adjust::calculate_auto_adjustments,
@@ -864,6 +883,7 @@ pub fn run() {
             adjustments::auto_straighten::calculate_auto_straighten,
             library::sidecars::apply_auto_straighten_to_paths,
             masks::generation::generate_mask_overlay,
+            masks::generation::sample_mask_reference,
             library::listing::update_exif_fields,
             library::listing::get_supported_file_types,
             library::listing::read_exif_for_paths,
@@ -935,6 +955,67 @@ pub fn run() {
             integrations::immich::commands::immich_prepare_export,
             integrations::immich::commands::immich_remove_from_album,
             integrations::immich::commands::immich_timeline,
+            integrations::immich::commands::immich_media_refs,
+            integrations::immich::commands::immich_link_media,
+            integrations::immich::commands::immich_cancel_download,
+            video::commands::video_ffmpeg_version,
+            video::encoders::video_encoders,
+            video::commands::video_probe,
+            video::commands::video_seek,
+            video::commands::video_filmstrip,
+            video::commands::video_waveform,
+            video::commands::video_cancel_strip,
+            video::beats::video_beats,
+            video::audio::video_audio_chunk,
+            video::audio::video_duck_curves,
+            video::captions::video_transcribe,
+            video::captions::video_cancel_transcription,
+            video::captions::video_speech_model_ready,
+            video::captions::video_read_subtitles,
+            video::captions::video_write_subtitles,
+            video::project_files::video_save_project,
+            video::project_files::video_project_saved,
+            video::project_files::video_load_project,
+            video::project_files::video_recent_projects,
+            video::project_files::video_remove_recent_project,
+            video::project_files::video_new_project_path,
+            video::project_files::video_rename_project,
+            video::revisions::video_set_project,
+            video::playback::video_play,
+            video::playback::video_stop,
+            video::playback::video_release,
+            video::playback::video_update_playback,
+            video::playback::video_render_frame,
+            video::playback::video_prepare,
+            video::playback::video_install_frame,
+            video::playback::video_export_frame,
+            video::playback::video_sequence_filmstrip,
+            video::engine::titles::video_upload_title,
+            video::engine::titles::video_missing_titles,
+            video::export::video_export,
+            video::export::video_cancel_export,
+            video::jobs::video_jobs,
+            video::jobs::video_cancel_job,
+            video::proxy::video_proxy_status,
+            video::proxy::video_create_proxies,
+            video::proxy::video_clear_cache,
+            video::stabilization::video_stabilize,
+            video::reframe::video_reframe_analyze,
+            video::reframe::video_reframe_status,
+            video::reframe::video_reframe_path,
+            video::reverse::video_reverse,
+            video::reverse::video_reverse_status,
+            video::timelapse::video_timelapse_prepare,
+            video::timelapse::video_timelapse_status,
+            video::tracking::video_track,
+            video::tracking::video_track_corners,
+            video::geometry::video_geometry,
+            video::tracking::video_cancel_track,
+            video::ai_masks::video_ai_mask_sequence,
+            video::ai_masks::video_ai_masks_ready,
+            video::ai_maps::video_clip_maps,
+            video::ai_maps::video_clip_maps_stop,
+            video::ai_maps::video_depth_preview,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -977,7 +1058,10 @@ pub fn run() {
 				}
                 tauri::RunEvent::ExitRequested { api, code, .. } => {
                     api.prevent_exit();
+                    video::export::cancel_for_exit(app_handle);
+                    video::project_files::finish_writes();
                     let code = resolve_exit_code(code, process_exit_code());
+                    render::gpu::fallback::abandon_attempt();
 
                     #[cfg(target_os = "macos")]
                     unsafe { libc::_exit(code); }
@@ -986,7 +1070,10 @@ pub fn run() {
                     std::process::exit(code);
                 }
                 tauri::RunEvent::Exit => {
+                    video::export::cancel_for_exit(app_handle);
+                    video::project_files::finish_writes();
                     let code = process_exit_code();
+                    render::gpu::fallback::abandon_attempt();
 
                     #[cfg(target_os = "macos")]
                     unsafe { libc::_exit(code); }

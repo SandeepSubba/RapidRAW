@@ -1,7 +1,7 @@
 use crate::app::settings::load_settings;
 use crate::app::state::{AppState, PreviewJob, PreviewTarget, PreviewTask};
 use crate::decode::formats::is_raw_file;
-use crate::decode::image_loader::prepare_base_image_cow;
+use crate::decode::image_loader::prepare_base_image;
 use crate::library::sidecars::parse_virtual_path;
 use crate::masks::generation::{
     MaskDefinition, build_warped_image_for_masks, generate_mask_bitmap,
@@ -99,6 +99,7 @@ pub async fn update_wgpu_transform(
             .as_deref()
             .map(crate::render::gpu::display::display_content_key);
         let rect_applied = display.place_editor_rect(
+            &context.device,
             content,
             [payload.x, payload.y, payload.width, payload.height],
         );
@@ -352,7 +353,7 @@ pub async fn generate_uncropped_preview(
             1.0
         };
 
-        let geometry = get_geometry_params_from_json(&path, &adjustments_clone);
+        let geometry = get_geometry_params_from_json(loaded_image.lens_path(), &adjustments_clone);
         let has_geometry = !is_geometry_identity(&geometry);
         let source = RenderSource::new(
             &source_image,
@@ -412,7 +413,7 @@ pub async fn generate_uncropped_preview(
                 roi: None,
                 hsl_probe: false,
                 motion_blur: crate::effects::motion_blur::MotionBlurs::new(
-                    &path,
+                    loaded_image.lens_path(),
                     &adjustments_clone,
                     (preview_width, preview_height),
                     (0.0, 0.0),
@@ -472,7 +473,7 @@ pub async fn generate_preview_for_path(
             &settings,
             None,
         )?;
-        let base_image = prepare_base_image_cow(&pristine, &source_path_str, &js_adjustments)
+        let base_image = prepare_base_image(&pristine, &source_path_str, &js_adjustments)
             .map_err(|e| e.to_string())?;
         let base_scale = crate::ai::upscale::scale_between(&pristine, &base_image);
         let (fitted, fit_scale) = crate::render::source::fit_to_gpu(&context, &base_image);

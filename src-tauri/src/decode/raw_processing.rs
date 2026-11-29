@@ -1,9 +1,12 @@
+use crate::adjustments::capture_sharpening::Capture;
 use crate::decode::as_shot::AsShot;
-use crate::decode::demosaic::Mosaic;
+use crate::decode::demosaic::{Mosaic, white_level};
 use crate::decode::develop::{self, Camera, Finish};
+use crate::decode::hot_pixels::repair_hot_pixels;
 use crate::decode::white_balance::WhiteBalance;
 use crate::render::color_space::{GamutCompression, fit_gamut, gamut_limits, srgb_to_working};
 use crate::render::geometry::apply_orientation;
+use crate::render::image_processing::smoothstep;
 use anyhow::{Result, anyhow};
 use glam::Vec3;
 use image::{DynamicImage, ImageBuffer, Rgb};
@@ -15,7 +18,7 @@ use rawler::{
         xyz::{FlatColorMatrix, Illuminant},
     },
     pixarray::Color2D,
-    rawimage::{RawImage, RawPhotometricInterpretation},
+    rawimage::{RawImage, RawImageData, RawPhotometricInterpretation},
     rawsource::RawSource,
 };
 use rayon::prelude::*;
@@ -113,12 +116,6 @@ fn srgb_to_linear(value: f32) -> f32 {
 fn smootherstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
-}
-
-#[inline]
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 #[inline]
@@ -247,15 +244,16 @@ impl CameraToWorking {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn develop_raw_image(
     file_bytes: &[u8],
     fast_demosaic: bool,
     _highlight_compression: f32,
     linear_mode: String,
     denoise: f32,
-    sharpen: f32,
+    remove_hot_pixels: bool,
     cancel_token: Option<(Arc<AtomicUsize>, usize)>,
-) -> Result<DynamicImage> {
+) -> Result<(DynamicImage, Capture)> {
     let check_cancel = || -> Result<()> {
         if let Some((tracker, generation)) = &cancel_token
             && tracker.load(Ordering::SeqCst) != *generation
@@ -272,10 +270,15 @@ pub fn develop_raw_image(
 
     check_cancel()?;
     let mut raw_image: RawImage = decoder.raw_image(&source, &RawDecodeParams::default(), false)?;
+    if remove_hot_pixels {
+        check_cancel()?;
+        repair_hot_pixels(&mut raw_image);
+    }
 
     let orientation = metadata_orientation(decoder.as_ref(), &source)?;
 
     let is_linear_format = is_linear_raw_format(&raw_image);
+    let is_floating_point = matches!(raw_image.data, RawImageData::Float(_));
 
     let (apply_ungamma, apply_calibration) = match linear_mode.as_str() {
         "gamma" => (true, true),
@@ -284,12 +287,7 @@ pub fn develop_raw_image(
         _ => (false, true),
     };
 
-    let original_white_level = raw_image
-        .whitelevel
-        .0
-        .first()
-        .cloned()
-        .unwrap_or(u16::MAX as u32) as f32;
+    let original_white_level = white_level(&raw_image);
     let original_black_level = raw_image
         .blacklevel
         .levels
@@ -308,23 +306,31 @@ pub fn develop_raw_image(
     let cfa_balance = (!is_linear_format && camera_to_working.is_some())
         .then(|| cfa_white_balance(&raw_image))
         .flatten();
-    let (clamp_limit, denoise, sharpen) = if fast_demosaic {
-        (1.0, 0.0, 0.0)
+    let (clamp_limit, denoise) = if fast_demosaic {
+        (1.0, 0.0)
     } else {
-        (HIGHLIGHT_HEADROOM, denoise, sharpen)
+        (HIGHLIGHT_HEADROOM, denoise)
     };
     let finish = |camera: Option<Camera>| Finish {
         camera,
         orientation,
         denoise,
-        sharpen,
     };
 
     if let (Some(wb), Some(camera_to_working)) = (cfa_balance, &camera_to_working)
         && let Some(mosaic) = Mosaic::new(&raw_image, wb)
     {
         check_cancel()?;
-        let finish = finish(Some(camera_to_working.camera(wb, clamp_limit)));
+        let camera = camera_to_working.camera(wb, clamp_limit);
+        let capture = Capture {
+            radius: if fast_demosaic {
+                None
+            } else {
+                mosaic.blur_radius()
+            },
+            camera: Some(camera.matrix),
+        };
+        let finish = finish(Some(camera));
         let crop = |dim| {
             default_crop(
                 raw_image.crop_area,
@@ -352,7 +358,7 @@ pub fn develop_raw_image(
             );
             mosaic.develop(crop, &finish, check_cancel)?
         };
-        return Ok(DynamicImage::ImageRgb32F(image));
+        return Ok((DynamicImage::ImageRgb32F(image), capture));
     }
 
     for level in raw_image.whitelevel.0.iter_mut() {
@@ -424,13 +430,17 @@ pub fn develop_raw_image(
             });
             check_cancel()?;
 
+            let capture = Capture {
+                radius: None,
+                camera: Some(camera.matrix),
+            };
             let image = develop::finish_rgb(
                 &data,
                 crop.d.w as u32,
                 crop.d.h as u32,
                 &finish(Some(camera)),
             );
-            return Ok(DynamicImage::ImageRgb32F(image));
+            return Ok((DynamicImage::ImageRgb32F(image), capture));
         }
         Intermediate::ThreeColor(pixels) => {
             let uncalibrated_to_working = camera_to_working.is_none().then(srgb_to_working);
@@ -445,7 +455,11 @@ pub fn develop_raw_image(
                     b = srgb_to_linear(b.max(0.0));
                 }
 
-                let (rec_r, rec_g, rec_b) = recover_clipped_pixel(r, g, b);
+                let (rec_r, rec_g, rec_b) = if is_floating_point {
+                    (r, g, b)
+                } else {
+                    recover_clipped_pixel(r, g, b)
+                };
                 let recovered = Vec3::new(rec_r, rec_g, rec_b);
                 let rgb = uncalibrated_to_working.map_or(recovered, |matrix| matrix * recovered);
 
@@ -479,10 +493,9 @@ pub fn develop_raw_image(
         }
     };
 
-    Ok(develop::enhance(
-        apply_orientation(dynamic_image, orientation),
-        denoise,
-        sharpen,
+    Ok((
+        develop::enhance(apply_orientation(dynamic_image, orientation), denoise),
+        Capture::default(),
     ))
 }
 
@@ -568,6 +581,7 @@ pub fn read_as_shot(file_bytes: &[u8]) -> Option<AsShot> {
             file_bytes,
             is_monochrome,
         ),
+        source_peak: 1.0,
     })
 }
 
