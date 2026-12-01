@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { CullingSettings, CullingSuggestions, SortDirection } from '../types/library';
+import { ImportCullingSettings, ImportCullingSuggestions, SortDirection } from '../types/library';
 import { FileTypeFilter, PairView, normalizeFileTypeFilter } from '../components/views/import/importFilters';
 import type { AiDecision } from '../utils/importLearning';
 
@@ -65,9 +65,9 @@ interface ImportState {
   drives: DriveInfo[];
   sourcePath: string | null;
   scannedPaths: string[];
-  cullSettings: CullingSettings;
+  cullSettings: ImportCullingSettings;
   cullProgress: ImportProgress | null;
-  suggestions: CullingSuggestions | null;
+  suggestions: ImportCullingSuggestions | null;
   // Capture One–style "Group Overview": grouping is opt-in via a toggle + similarity %.
   enableGroups: boolean;
   similarity: number; // 0–100

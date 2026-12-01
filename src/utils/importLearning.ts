@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { CullingSuggestions } from '../types/library';
+import { ImportCullingSuggestions } from '../types/library';
 import { Invokes } from '../types/invokes';
 import { useImportStore } from '../store/useImportStore';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -48,7 +48,7 @@ interface RankedGroup {
  * same min–max scale as the grid badges. `exclude` drops photos that can't be imported.
  */
 export function rankedGroups(
-  suggestions: CullingSuggestions,
+  suggestions: ImportCullingSuggestions,
   exclude: (p: string) => boolean = () => false,
 ): RankedGroup[] {
   const all: number[] = [];

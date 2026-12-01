@@ -4,7 +4,7 @@ import { Check, Layers, Droplet, Grid2x2, Eye, Sparkles } from 'lucide-react';
 import { useImportStore } from '../../../store/useImportStore';
 import { useSettingsStore } from '../../../store/useSettingsStore';
 import { useSdImportActions } from '../../../hooks/useSdImportActions';
-import { CullingSuggestions, SortDirection } from '../../../types/library';
+import { ImportCullingSuggestions, SortDirection } from '../../../types/library';
 import { computeVisible, pairCompanions } from './importFilters';
 import ImportFilterBar from './ImportFilterBar';
 import FileTypeToggles from './FileTypeToggles';
@@ -102,7 +102,7 @@ const CELL_GRID = 'grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-1
 // A row of the grouped grid: one similar-group stack, or a run of ungrouped photos.
 type TimelineItem = { group: boolean; paths: string[] };
 
-export default function CullGroupsGrid({ suggestions }: { suggestions: CullingSuggestions | null }) {
+export default function CullGroupsGrid({ suggestions }: { suggestions: ImportCullingSuggestions | null }) {
   const {
     scannedPaths,
     keptPaths,

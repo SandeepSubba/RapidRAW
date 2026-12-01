@@ -194,14 +194,50 @@ export interface MergePreview {
   width: number;
 }
 
+export type CullingSensitivity = 'low' | 'medium' | 'high';
+
 export interface CullingSettings {
+  groupSimilar: boolean;
+  similarity: CullingSensitivity;
+  filterBlurry: boolean;
+  blur: CullingSensitivity;
+  detectClosedEyes: boolean;
+}
+
+export interface CullingProgress {
+  current: number;
+  total: number;
+  stage: 'preparing' | 'analyzing' | 'grouping';
+}
+
+export interface ImageAnalysisResult {
+  path: string;
+  qualityScore: number;
+  sharpness: number;
+  exposure: number;
+  eyesClosed: boolean;
+}
+
+export interface CullingSuggestions {
+  similarGroups: ImageAnalysisResult[][];
+  blurryImages: ImageAnalysisResult[];
+  closedEyes: ImageAnalysisResult[];
+  failedPaths: string[];
+}
+
+/**
+ * Fork: the Import window's culling (sd_import → library/culling.rs). Kept
+ * separate from upstream's library Cull dialog types above, which v1.7.2
+ * reshaped (sensitivity levels, closed eyes, flat groups).
+ */
+export interface ImportCullingSettings {
   similarityThreshold: number;
   blurThreshold: number;
   groupSimilar: boolean;
   filterBlurry: boolean;
 }
 
-interface ImageAnalysisResult {
+export interface ImportImageAnalysis {
   path: string;
   qualityScore: number;
   sharpnessMetric: number;
@@ -211,14 +247,14 @@ interface ImageAnalysisResult {
   height: number;
 }
 
-interface CullGroup {
-  representative: ImageAnalysisResult;
-  duplicates: ImageAnalysisResult[];
+export interface ImportCullGroup {
+  representative: ImportImageAnalysis;
+  duplicates: ImportImageAnalysis[];
 }
 
-export interface CullingSuggestions {
-  similarGroups: CullGroup[];
-  blurryImages: ImageAnalysisResult[];
+export interface ImportCullingSuggestions {
+  similarGroups: ImportCullGroup[];
+  blurryImages: ImportImageAnalysis[];
   failedPaths: string[];
 }
 

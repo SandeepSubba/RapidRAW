@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import { toast } from 'react-toastify';
-import { CullingSuggestions, SortDirection } from '../types/library';
+import { ImportCullingSuggestions, SortDirection } from '../types/library';
 import { Invokes } from '../types/invokes';
 import { DriveInfo, ImportSortKey, restoreSelection, useImportStore } from '../store/useImportStore';
 import { useUIStore } from '../store/useUIStore';
@@ -122,7 +122,7 @@ function groupArgs() {
  */
 export function computeDefaultKeepers(
   scannedPaths: string[],
-  suggestions: CullingSuggestions,
+  suggestions: ImportCullingSuggestions,
   learning: CullLearning | null = null,
 ): Set<string> {
   const grouped = new Set<string>();
@@ -181,7 +181,7 @@ export function useSdImportActions() {
   // slider moves. Does NOT change the selection.
   const regroup = useCallback(async () => {
     try {
-      const suggestions = await invoke<CullingSuggestions>(Invokes.GroupForImport, groupArgs());
+      const suggestions = await invoke<ImportCullingSuggestions>(Invokes.GroupForImport, groupArgs());
       useImportStore.getState().setImport({ suggestions });
     } catch (err) {
       toast.error(`Grouping failed: ${err}`);
@@ -203,7 +203,7 @@ export function useSdImportActions() {
     });
     try {
       await invoke<number>(Invokes.AnalyzeForImport, { paths });
-      const suggestions = await invoke<CullingSuggestions>(Invokes.GroupForImport, groupArgs());
+      const suggestions = await invoke<ImportCullingSuggestions>(Invokes.GroupForImport, groupArgs());
       setImport({ suggestions, analysisReady: true, scoresReady: false, cullProgress: null, stage: 'review' });
     } catch (err) {
       setImport({ error: String(err), cullProgress: null, stage: 'review' });
@@ -232,7 +232,7 @@ export function useSdImportActions() {
         timeGapSeconds: gapSeconds(s),
         personalize: s.personalizeSelection,
       });
-      const suggestions = await invoke<CullingSuggestions>(Invokes.GroupForImport, groupArgs());
+      const suggestions = await invoke<ImportCullingSuggestions>(Invokes.GroupForImport, groupArgs());
       setImport({ suggestions, scoresReady: true, cullProgress: null, stage: 'review' });
     } catch (err) {
       setImport({ error: String(err), cullProgress: null, stage: 'review' });

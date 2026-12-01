@@ -354,12 +354,16 @@ pub fn fast_raw_preview_scaled(path: &str, max_dim: Option<u32>) -> Option<Dynam
             .value
             .get_uint(0)
     });
-    Some(match orientation {
-        Some(o) if o > 1 => {
-            crate::render::geometry::apply_orientation(img, rawler::Orientation::from_u16(o as u16))
-        }
-        _ => img,
-    })
+    // rawler 0.7+ returns None for values outside the EXIF 1-8 range.
+    Some(
+        match orientation
+            .filter(|&o| o > 1)
+            .and_then(|o| rawler::Orientation::from_u16(o as u16))
+        {
+            Some(o) => crate::render::geometry::apply_orientation(img, o),
+            None => img,
+        },
+    )
 }
 
 /// Opportunistic, low-I/O embedded-preview extraction for non-TIFF layouts.
@@ -775,16 +779,8 @@ pub fn load_face_images(
     Ok((img, thumb))
 }
 
-#[tauri::command]
-pub async fn cull_images(
-    paths: Vec<String>,
-    settings: CullingSettings,
-    app_handle: AppHandle,
-) -> Result<CullingSuggestions, String> {
-    run_culling(paths, settings, app_handle, "culling").await
-}
-
-/// Core culling routine shared by the post-import `cull_images` command and the
+/// Core culling routine for the pre-import SD-card flow (the library's Cull
+/// dialog uses upstream's engine in `library_cull.rs` since v1.7.2) and the
 /// pre-import SD-card flow. The `channel` prefix isolates progress events
 /// (`{channel}-start` / `-progress` / `-complete`) so different callers don't
 /// trigger each other's UI (e.g. the import view must not pop the CullingModal).

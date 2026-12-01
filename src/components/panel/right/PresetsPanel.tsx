@@ -69,6 +69,7 @@ import {
   routeLookPatch,
   routeSelectionLook,
   useEditorTargetId,
+  useInstalledFrame,
   usePresetSource,
 } from '../../../store/videoIntegration';
 
@@ -484,6 +485,8 @@ export default function PresetsPanel({ onNavigateToCommunity }: PresetsPanelProp
   const adjustments = useEditorStore((s) => s.adjustments);
   const editorTarget = useEditorTargetId();
   const previewKey = selectedImage ? `${selectedImage.path}#${editorTarget ?? ''}` : null;
+  const installedFrame = useInstalledFrame();
+  const previewSource = previewKey && installedFrame !== null ? `${previewKey}@${installedFrame}` : previewKey;
   const presetSource = usePresetSource((s) => s.source);
   const setEditor = useEditorStore((s) => s.setEditor);
   const multiSelectedPaths = useLibraryStore((s) => s.multiSelectedPaths);
@@ -527,7 +530,8 @@ export default function PresetsPanel({ onNavigateToCommunity }: PresetsPanelProp
   expandedFoldersRef.current = expandedFolders;
   const previewQueue = useRef<Array<any>>([]);
   const isProcessingQueue = useRef(false);
-  const previewKeyRef = useRef<string | null>(previewKey);
+  const previewKeyRef = useRef<string | null>(previewSource);
+  const targetKeyRef = useRef<string | null>(previewKey);
   const hiddenPresetMasks = useRef<Array<MaskContainer> | null>(null);
 
   useEffect(() => {
@@ -799,7 +803,7 @@ export default function PresetsPanel({ onNavigateToCommunity }: PresetsPanelProp
   }, [selectedImage?.isReady, snapshots, enqueuePreviews]);
 
   useEffect(() => {
-    const isKeyChanged = previewKey !== previewKeyRef.current;
+    const isKeyChanged = previewSource !== previewKeyRef.current;
 
     if (isKeyChanged || !selectedImage?.isReady) {
       Object.values(previewsRef.current).forEach((url) => {
@@ -814,11 +818,14 @@ export default function PresetsPanel({ onNavigateToCommunity }: PresetsPanelProp
       setPreviews({});
       setFolderPreviewsGenerated(new Set<string>());
 
-      setActivePresetId(null);
-      setBaseAdjustments(null);
+      if (previewKey !== targetKeyRef.current || !selectedImage?.isReady) {
+        setActivePresetId(null);
+        setBaseAdjustments(null);
+        targetKeyRef.current = previewKey;
+      }
 
-      if (isKeyChanged && previewKey) {
-        previewKeyRef.current = previewKey;
+      if (isKeyChanged && previewSource) {
+        previewKeyRef.current = previewSource;
       }
     }
 
@@ -834,6 +841,7 @@ export default function PresetsPanel({ onNavigateToCommunity }: PresetsPanelProp
   }, [
     selectedImage?.isReady,
     previewKey,
+    previewSource,
     presets.length,
     generateRootPreviews,
     generateFolderPreviews,

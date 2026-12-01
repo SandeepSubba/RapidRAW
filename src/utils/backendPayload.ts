@@ -146,3 +146,16 @@ export const prepareAdjustmentsPayload = (adjustments: Adjustments): Adjustments
     },
   };
 };
+
+export const samplePreviewArea = async (
+  adjustments: Adjustments,
+  x: number,
+  y: number,
+  radius: number,
+  hsl: boolean,
+) => {
+  const { payload, markSent } = prepareAdjustmentsPayload(adjustments);
+  const probe = await invoke<ArrayBuffer>(Invokes.SamplePreviewArea, { jsAdjustments: payload, x, y, radius, hsl });
+  markSent();
+  return new Uint8Array(probe);
+};

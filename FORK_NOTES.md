@@ -208,6 +208,39 @@ npm run typecheck  # 0 errors since the v1.7 sync; the Vite/esbuild build
 npm start          # tauri dev — builds the Rust backend and launches the app
 ```
 
+### v1.7.2 sync notes
+
+Upstream v1.7.2 (+38 commits past the v1.7.1 merge; mostly video, plus
+RawTherapee-style capture sharpening, faster culling and export fixes). 13 files
+conflicted. How the fork fits:
+
+- **Culling is now two engines.** Upstream rewrote the library Cull dialog
+  (`CullingModal.tsx`: similarity/blur sensitivity levels, closed-eye detection,
+  cancellable, flat `similarGroups: ImageAnalysisResult[][]`). Its backend is
+  taken verbatim as `library/library_cull.rs` and registered as `cull_images`.
+  The fork's `library/culling.rs` keeps everything else — import-window culling
+  (`run_culling`, `analyze_paths`, grouping), assistant grouping, the embedded
+  preview fast paths used by thumbnails/image_loader, and the sharpness/exposure
+  helpers used by tagging and SD import — minus its old `cull_images` wrapper.
+  On the TS side the import window uses its own `ImportCullingSettings` /
+  `ImportCullingSuggestions` / `ImportCullGroup` / `ImportImageAnalysis`
+  (`types/library.ts`); upstream's `CullingSettings`/`CullingSuggestions` belong
+  to the library dialog only.
+- **Linear RAW mode is gone upstream** (`linear_raw_mode` setting, its i18n keys);
+  dropped on our side too. The fork's `auto_profile` / `auto_adjust` settings stay.
+- **Thumbnail badges moved** into upstream's shared `ThumbnailParts.tsx`
+  (`ThumbnailBadges`). The fork's film-negative icon is now its `isNegative` prop,
+  drawn after the edit icon; `LibraryItems` passes `showNegativeIcon`.
+- **Open-with files**: upstream's `filesToOpen` (multi-file, launch + second
+  instance) replaces the fork's `initialFileToOpen` effect in App.tsx.
+- **Fuji exposure bias** stays as the fallback when there's no DNG baseline;
+  upstream's `dng_baseline` now takes the file bytes.
+- **GPU OOM guard** (`render/gpu/output.rs`): upstream added a `needs` argument to
+  `build_guided_coeffs`; the call stays inside the fork's error scope.
+- `rawler::Orientation::from_u16` now returns `Option` (culling.rs fixed).
+- Right panel: upstream's `rightPanels()` helper, with the fork's
+  `!isScannerActive` guard; the beside-viewer layout is editor-only.
+
 ### v1.7 sync notes
 
 Upstream v1.7.0 (+86 commits past the v1.6.9 merge base). The big one: the Rust
