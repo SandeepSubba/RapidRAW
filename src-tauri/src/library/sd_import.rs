@@ -103,6 +103,59 @@ pub fn list_source_drives() -> Result<Vec<DriveInfo>, String> {
         !(p == "/dev" || p.starts_with("/System/Volumes/") || p.starts_with("/private/var/vm"))
     });
 
+    #[cfg(target_os = "linux")]
+    {
+        // System mount points (incl. btrfs subvolumes such as /srv, /swap, /var/log)
+        // are never photo sources. Removable media live under /run/media, /media or /mnt.
+        const SYSTEM_PREFIXES: [&str; 13] = [
+            "/boot", "/efi", "/srv", "/swap", "/root", "/var", "/tmp", "/opt", "/usr",
+            "/snap", "/nix", "/proc", "/sys",
+        ];
+        drives.retain(|d| {
+            let p = d.path.as_str();
+            if p.starts_with("/run/media/") {
+                return true;
+            }
+            if p == "/run" || p.starts_with("/run/") {
+                return false;
+            }
+            !SYSTEM_PREFIXES
+                .iter()
+                .any(|s| p == *s || p.starts_with(&format!("{s}/")))
+        });
+
+        // Drop mounts that can't be read (e.g. a disconnected cloud mount).
+        drives.retain(|d| std::fs::read_dir(&d.path).is_ok());
+
+        // One entry per device: "/" and "/home" on the same partition are the same disk.
+        // Prefer the user's home over the root mount.
+        let home = std::env::var("HOME").unwrap_or_default();
+        let rank = |p: &str| -> u8 {
+            if p == "/home" || (!home.is_empty() && p == home) { 0 } else if p == "/" { 2 } else { 1 }
+        };
+        drives.sort_by(|a, b| rank(&a.path).cmp(&rank(&b.path)));
+        let mut seen = HashSet::new();
+        drives.retain(|d| {
+            if !d.name.starts_with("/dev/") {
+                return true;
+            }
+            seen.insert(d.name.clone())
+        });
+
+        // Friendly names: the mount folder ("GoogleDrive", card label) instead of
+        // "/dev/sda2" or "gdrive{f8sEB}:".
+        for d in drives.iter_mut() {
+            d.name = match d.path.as_str() {
+                "/" => "System".to_string(),
+                "/home" => "Home".to_string(),
+                p => Path::new(p)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| d.name.clone()),
+            };
+        }
+    }
+
     drives.sort_by(|a, b| {
         b.is_removable
             .cmp(&a.is_removable)
