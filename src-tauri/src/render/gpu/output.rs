@@ -95,9 +95,14 @@ pub fn process_and_get_dynamic_image_with_analytics(
 /// a failed allocation through the device's error callback, not as an `Err`,
 /// and hands back an invalid object; popping these scopes turns that into an
 /// error the caller can act on. Pop the inner (validation) scope first.
+///
+/// Field order matters: wgpu panics unless scopes are popped in reverse push
+/// order, and a struct drops its fields in declaration order. On an early
+/// return (a `?` between push and pop) the guards are dropped, not popped, so
+/// `invalid` (pushed last) must be declared first to go first.
 struct GpuErrorScopes {
-    out_of_memory: wgpu::ErrorScopeGuard,
     invalid: wgpu::ErrorScopeGuard,
+    out_of_memory: wgpu::ErrorScopeGuard,
 }
 
 impl GpuErrorScopes {
@@ -629,5 +634,40 @@ fn process_and_get_dynamic_image_inner(
                 .ok_or("Failed to create 16-bit image buffer from GPU data")?;
             Ok(DynamicImage::ImageRgba16(img_buf))
         }
+    }
+}
+
+#[cfg(test)]
+mod error_scope_tests {
+    use super::{GpuErrorScopes, gpu_scoped};
+
+    fn test_device() -> Option<wgpu::Device> {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .ok()?;
+        let (device, _queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
+        Some(device)
+    }
+
+    /// An early `?` between push and pop drops the guards instead of popping
+    /// them; that must not trip wgpu's reverse-order check (it panicked on
+    /// 2026-12-07 and poisoned the GPU locks).
+    #[test]
+    fn dropping_scopes_early_does_not_panic() {
+        let Some(device) = test_device() else {
+            eprintln!("no GPU adapter; skipping");
+            return;
+        };
+        let early_return = || -> Result<(), String> {
+            let _scopes = GpuErrorScopes::push(&device);
+            Err("bail out".to_string())?;
+            Ok(())
+        };
+        assert!(early_return().is_err());
+        assert!(gpu_scoped(&device, || Err::<(), _>("inner".to_string())).is_err());
+        assert_eq!(gpu_scoped(&device, || Ok(7)), Ok(7));
     }
 }

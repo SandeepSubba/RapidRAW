@@ -414,6 +414,9 @@ pub fn lock_or_reset<'a, T>(
         log::warn!("{} lock was poisoned. Resetting to self-heal.", name);
         let mut guard = poisoned.into_inner();
         *guard = None;
+        // Without this the mutex stays poisoned forever, so every later lock
+        // lands here and throws away a perfectly good processor/cache.
+        mutex.clear_poison();
         guard
     })
 }
@@ -478,4 +481,24 @@ pub fn spawn_gpu_idle_releaser(app_handle: tauri::AppHandle, idle_secs: u64) {
         release_gpu_memory(&state, "idle");
         LAST_GPU_RENDER.store(0, Ordering::Relaxed);
     });
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::lock_or_reset;
+    use std::sync::Mutex;
+
+    #[test]
+    fn self_heal_clears_the_poison() {
+        let mutex = Mutex::new(Some(1));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = mutex.lock().unwrap();
+            panic!("poison it");
+        }));
+        assert!(mutex.is_poisoned());
+        assert!(lock_or_reset(&mutex, "test").is_none());
+        assert!(!mutex.is_poisoned());
+        *lock_or_reset(&mutex, "test") = Some(2);
+        assert_eq!(*lock_or_reset(&mutex, "test"), Some(2));
+    }
 }
