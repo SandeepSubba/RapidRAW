@@ -6,9 +6,13 @@ import {
   Image as ImageIcon,
   Scaling,
   Mouse,
+  RotateCcw,
   Touchpad,
+  Trash2,
   Unplug,
+  X,
 } from 'lucide-react';
+import clsx from 'clsx';
 import { useUser, useAuth, useClerk } from '@clerk/react';
 import { open } from '@tauri-apps/plugin-shell';
 import { useTranslation } from 'react-i18next';
@@ -63,7 +67,14 @@ export const KeybindRow = ({
       onStartRecording('');
     };
     const onDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') return commit([]);
+      // Escape cancels recording (upstream v1.7.2+); clearing is the row's trash button.
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        done = true;
+        onStartRecording('');
+        return;
+      }
       e.preventDefault();
       if (e.repeat || /^(Control|Shift|Alt|Meta)/.test(e.code)) return;
       const others = [...held];
@@ -99,11 +110,17 @@ export const KeybindRow = ({
     setStepText(step != null ? String(step) : '');
   }, [step]);
 
-  const displayCombo =
-    currentCombo !== undefined ? (currentCombo.length ? currentCombo : null) : getDefaultCombo(def, osPlatform);
+  const defaultCombo = getDefaultCombo(def, osPlatform);
+  const displayCombo = currentCombo ?? defaultCombo;
+  const isAssigned = displayCombo.length > 0;
+  const actionLabel = recording
+    ? t('contextMenus.editor.cancel')
+    : isAssigned
+      ? t('settings.data.clear')
+      : t('settings.controls.speedEdit.keys.reset');
 
   return (
-    <div className="flex justify-between items-center py-2 gap-4">
+    <div className="group/keybind-row flex justify-between items-center py-2 gap-4">
       <Text variant={TextVariants.label}>
         <TooltipLabel tooltip={def.tooltip && t(def.tooltip)}>{t(def.description as any)}</TooltipLabel>
       </Text>
@@ -131,7 +148,22 @@ export const KeybindRow = ({
           </div>
         )}
         {isConflicting && <span className="text-yellow-400 text-xs">⚠</span>}
-        <div className="min-w-[13rem] flex justify-end shrink-0">
+        <div className="min-w-[13rem] flex justify-end items-center gap-1 shrink-0">
+          <button
+            aria-label={actionLabel}
+            className={clsx(
+              'flex h-7 w-7 shrink-0 items-center justify-center rounded text-text-secondary hover:bg-surface hover:text-text-primary',
+              !recording && isAssigned && 'invisible group-hover/keybind-row:visible',
+            )}
+            onClick={() => {
+              if (recording) onStartRecording('');
+              else onSave(def.action, isAssigned ? [] : defaultCombo);
+            }}
+            data-tooltip={actionLabel}
+            type="button"
+          >
+            {recording ? <X size={14} /> : isAssigned ? <Trash2 size={14} /> : <RotateCcw size={14} />}
+          </button>
           <button onClick={() => onStartRecording(def.action)} className="flex items-center gap-1 shrink-0">
           {recording ? (
             <Text
@@ -151,7 +183,7 @@ export const KeybindRow = ({
               weight={TextWeights.semibold}
               className={`px-2 py-1 font-sans bg-bg-primary border rounded-md cursor-pointer hover:border-accent transition-colors ${isConflicting ? 'border-yellow-400' : 'border-border-color'}`}
             >
-              {displayCombo ? (
+              {isAssigned ? (
                 formatCombo(displayCombo, osPlatform)
               ) : (
                 <span className="text-text-secondary italic">{t('settings.controls.notAssigned')}</span>

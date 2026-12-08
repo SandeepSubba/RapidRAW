@@ -320,6 +320,7 @@ const LEGACY_SECTION_TOOLS: &[(&str, &[&str])] = &[
             "presence",
             "noiseReduction",
             "superResolution",
+            "shakeReduction",
             "chromaticAberration",
             "negativeConversion",
         ],

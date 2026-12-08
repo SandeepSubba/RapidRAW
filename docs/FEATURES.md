@@ -329,6 +329,9 @@ and dated.
   `{title}_{sequence:2}`, images sharing a title number `_2, _3, …` and the
   counter resets for the next title. Bare `{sequence}` still numbers the whole
   batch.
+  Video export reads `{sequence:START}` the same way. (Upstream's `{sequence:N}`
+  means "pad to N digits"; the fork keeps its own meaning — `{sequence:0001}` gives
+  upstream's 4-digit padding.)
 - **Templates are used verbatim** — no silent `_{sequence}` suffix is appended.
   If two images in a batch actually render the same name, the later ones get
   `_2`, `_3`, … so nothing is overwritten; templates that already produce unique

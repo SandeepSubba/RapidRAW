@@ -916,6 +916,9 @@ fn render_for_analysis(
         .and_then(|m| serde_json::from_value(m.clone()).ok())
         .unwrap_or_default();
     let scaled_offset = (unscaled_crop_offset.0 * scale_for_gpu, unscaled_crop_offset.1 * scale_for_gpu);
+    // Live retouch ops (clone/heal/generative fill) render into the source since upstream's
+    // rebuild; analyse the retouched image, as the preset preview does.
+    let source = source.retouched(scale_for_gpu, scaled_offset, loaded.is_raw);
     let mask_bitmaps = crate::masks::generation::get_cached_or_generate_masks(
         state,
         &loaded.path,
@@ -925,6 +928,7 @@ fn render_for_analysis(
         scale_for_gpu,
         scaled_offset,
         js_adjustments,
+        None,
     )
     .bitmaps;
     let render = resolve_render_options_from_handle(app_handle, loaded.is_raw);
@@ -945,8 +949,7 @@ fn render_for_analysis(
             roi: None,
             hsl_probe: false,
             motion_blur: crate::effects::motion_blur::MotionBlurs::new(
-                &loaded.path,
-                js_adjustments,
+                &source,
                 (w, h),
                 scaled_offset,
                 loaded.image.width().max(loaded.image.height()) as f32 * scale_for_gpu,

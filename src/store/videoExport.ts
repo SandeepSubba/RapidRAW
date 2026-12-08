@@ -415,7 +415,11 @@ export const audioBitsPerSecond = (settings: Pick<VideoExportSettings, 'audioCod
 export const exportFrameRate = (frameRate: string) => FRAME_RATES.find((entry) => entry.label === frameRate)?.rate;
 
 const withSequence = (template: string, index: number, total: number) =>
-  template.replaceAll('{sequence}', String(index + 1).padStart(String(total).length, '0'));
+  template
+    .replaceAll('{sequence}', String(index + 1).padStart(String(total).length, '0'))
+    // {sequence:START} as for photos (fork): START is the first number and its digits set
+    // the padding, so {sequence:001} -> 001, 002… and {sequence:5} -> 5, 6…
+    .replace(/\{sequence:(\d+)\}/g, (_, start: string) => String(Number(start) + index).padStart(start.length, '0'));
 
 const uniqueOutputs = (outputs: Array<string>) => {
   const seen = new Set<string>();

@@ -84,6 +84,9 @@ Rules:
   demosaic; upstream panorama and CropRotateArea replaced the fork's. Film param
   changes re-decode via LoadImage and must bump `displayRevision` to re-render.
   See FORK_NOTES.md "v1.7 sync notes".
+- File-name token `{sequence:START}` is the fork's meaning (start number; its digits
+  set the padding; per rendered name in batch export), NOT upstream's `{sequence:N}`
+  padding width — kept on purpose in the main-3bfbaa5e sync, video export included.
 - The `claudecode` assistant provider shells out to the `claude` CLI (absolute
   path in settings); prompts go via stdin — never argv (E2BIG with mask-laden
   adjustments).

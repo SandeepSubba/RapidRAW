@@ -52,7 +52,7 @@ import {
   isImportWindowBusy,
   selectImportFiles,
 } from '../../../utils/importAssistant';
-import { getTransformAdjustments } from '../../../hooks/useAiMasking';
+import { unretouched } from '../../../hooks/useAiMasking';
 import {
   INITIAL_MASK_ADJUSTMENTS,
   INITIAL_MASK_CONTAINER,
@@ -776,7 +776,7 @@ async function buildMaskContainer(spec: any, ctx: MaskContext): Promise<{ contai
     flipVertical: !!ctx.adjustments.flipVertical,
     orientationSteps: ctx.adjustments.orientationSteps || 0,
   };
-  const aiArgs = { jsAdjustments: getTransformAdjustments(ctx.adjustments), ...view };
+  const aiArgs = { jsAdjustments: unretouched(ctx.adjustments), ...view };
   const sub: any = createSubMask(
     type,
     { width: ctx.canvas?.width ?? 1000, height: ctx.canvas?.height ?? 1000 } as any,
@@ -939,7 +939,7 @@ async function buildRemovalPatch(
     const e = viewPoint({ x: toNumber(b?.x) + toNumber(b?.width), y: toNumber(b?.y) + toNumber(b?.height) }, ctx);
     if (!a || !e) throw new Error('the removal "box" is invalid');
     const out: any = await invoke(Invokes.GenerateAiSubjectMask, {
-      jsAdjustments: getTransformAdjustments(ctx.adjustments),
+      jsAdjustments: unretouched(ctx.adjustments),
       ...view,
       path: ctx.path,
       startPoint: [a.x, a.y],

@@ -38,11 +38,14 @@ export const FILENAME_VARIABLES: Array<string> = [
 ];
 
 const UNIQUE_FILENAME_VARIABLES: Array<string> = ['{original_filename}', '{original_filename_number}', '{sequence}'];
+// {sequence:START} (fork): start number, its digits set the padding ({sequence:001} ->
+// 001, 002…). Batch export numbers it per rendered name, so it keeps names unique too.
+const SEQUENCE_START = /\{sequence:\d+\}/;
 
 export const DEFAULT_FILENAME_TEMPLATE = '{original_filename}_edited';
 
 export const isUniqueFilenameTemplate = (template: string): boolean =>
-  UNIQUE_FILENAME_VARIABLES.some((variable) => template.includes(variable));
+  UNIQUE_FILENAME_VARIABLES.some((variable) => template.includes(variable)) || SEQUENCE_START.test(template);
 
 export type TiffBitDepth = 8 | 16;
 

@@ -208,6 +208,38 @@ npm run typecheck  # 0 errors since the v1.7 sync; the Vite/esbuild build
 npm start          # tauri dev — builds the Rust backend and launches the app
 ```
 
+### upstream main 3bfbaa5e sync notes (v1.7.2 + 53)
+
+Unreleased upstream main past v1.7.2: AI shake reduction (one "Enhance" section with
+RapidRes), retouch tools and generative fill rebuilt as live GPU ops anchored to image
+content, GPU hot-pixel removal, faster demosaic/capture sharpening, denoise and
+sharpening fixes, crop orientation switch with "Original", ORT telemetry off, local
+Poppins + update-check toggle, case-folded move collisions. 9 files conflicted.
+
+- **`{sequence:…}` keeps the fork's meaning.** Upstream added `{sequence:N}` = pad to
+  N digits from 1; the fork's `{sequence:START}` (start number, its digits set the
+  padding, per-name numbering in batch export) wins, decided with the user so saved
+  templates don't change. `{sequence:0001}` covers upstream's use. The token chip stays
+  `{sequence:2}`; `isUniqueFilenameTemplate` accepts any `{sequence:\d+}`; video export
+  (`store/videoExport.ts`) now reads it the same way as photos.
+- **Live retouch.** Patches are no longer baked into the cached base, so upstream
+  dropped `hash_ai_patches` (the fork's full-content hash went with it) and
+  `handleDirectPatch`. The fork's "re-render the patch on brush-slider release" is gone:
+  retuning applied strokes now updates the live op directly. Auto's
+  `render_for_analysis` follows the preset-preview path: `source.retouched(..)`, the new
+  `base` argument of `get_cached_or_generate_masks`, `MotionBlurs::new(&source, ..)`.
+- **AI masks** send upstream's `unretouched(adjustments)` (everything minus retouch and
+  generated maps) instead of the fork's hand-picked `getTransformAdjustments`; the
+  assistant's mask tools and the face-region mask use it too (exported from
+  `useAiMasking`).
+- **Shortcut rows.** The fork's `KeybindRow` (settings/widgets.tsx: held chords, nudge
+  step) gained upstream's clear / reset-to-default button; Esc now cancels recording
+  instead of clearing (upstream behaviour). Physical-key labels use upstream's
+  `formatPhysicalKeyCode` + `subscribeKeyboardLayout`.
+- `orientPoint` / `unorientPoint` come from `utils/cropUtils` (fork) — upstream's local
+  copies in ImageCanvas were identical and dropped, along with the fork's unused 3×3
+  matrix helpers.
+
 ### v1.7.2 sync notes
 
 Upstream v1.7.2 (+38 commits past the v1.7.1 merge; mostly video, plus
