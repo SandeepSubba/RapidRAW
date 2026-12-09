@@ -202,21 +202,43 @@ pub fn scan_source_images(path: String) -> Result<Vec<String>, String> {
 /// Best-effort EXIF capture date (epoch seconds) per path, so the importer grid can offer a
 /// "sort by date" option. Reuses the same date resolution as time-based grouping
 /// (`get_creation_date_from_path`): EXIF DateTimeOriginal first, then RAW metadata, falling
-/// back to the file's creation time. Read in parallel; never fails (missing dates just sort old).
+/// back to the file's creation time. Never fails (missing dates just sort old).
+///
+/// Runs on its own small pool, not rayon's global one: the scan can hold thousands of
+/// files on a slow card or USB hard disk, and with every global worker blocked on that
+/// disk the editor's previews and thumbnails (which share the global pool) froze the
+/// app. A spinning disk gets no faster with more concurrent reads anyway.
 #[tauri::command(async)]
 pub fn get_capture_times(
     paths: Vec<String>,
 ) -> Result<std::collections::HashMap<String, i64>, String> {
     use rayon::prelude::*;
-    let times = paths
-        .par_iter()
-        .map(|p| {
-            let t = crate::metadata::exif_processing::get_creation_date_from_path(Path::new(p)).timestamp();
-            (p.clone(), t)
-        })
-        .collect();
+    let read_all = || {
+        paths
+            .par_iter()
+            .map(|p| {
+                let t = crate::metadata::exif_processing::get_creation_date_from_path(Path::new(p))
+                    .timestamp();
+                (p.clone(), t)
+            })
+            .collect()
+    };
+    let times = match rayon::ThreadPoolBuilder::new()
+        .num_threads(CAPTURE_TIME_READERS)
+        .thread_name(|i| format!("capture-times-{i}"))
+        .build()
+    {
+        Ok(pool) => pool.install(read_all),
+        Err(e) => {
+            log::warn!("Capture-time pool unavailable ({e}); reading on the global pool");
+            read_all()
+        }
+    };
     Ok(times)
 }
+
+/// Concurrent EXIF reads for `get_capture_times`.
+const CAPTURE_TIME_READERS: usize = 2;
 
 /// Pre-import culling. Identical analysis to `cull_images`, but on an isolated event
 /// channel (`sd-import-cull-*`) so running it never pops the post-import CullingModal.
@@ -752,4 +774,27 @@ pub fn get_import_preview(path: String) -> Result<String, String> {
         mime,
         general_purpose::STANDARD.encode(&bytes)
     ))
+}
+
+#[cfg(test)]
+mod capture_time_tests {
+    use super::get_capture_times;
+
+    #[test]
+    fn returns_a_time_for_every_path_including_missing_ones() {
+        let dir = std::env::temp_dir().join(format!("rr-capture-times-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut paths: Vec<String> = (0..5)
+            .map(|i| {
+                let p = dir.join(format!("img{i}.jpg"));
+                std::fs::write(&p, b"not really a jpeg").unwrap();
+                p.to_string_lossy().to_string()
+            })
+            .collect();
+        paths.push(dir.join("missing.jpg").to_string_lossy().to_string());
+        let times = get_capture_times(paths.clone()).unwrap();
+        assert_eq!(times.len(), paths.len());
+        assert!(paths.iter().all(|p| times.contains_key(p)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
