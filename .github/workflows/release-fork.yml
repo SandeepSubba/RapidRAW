@@ -35,17 +35,18 @@ jobs:
             target: ''
             args: '--bundles nsis'
             label: 'Windows x64'
-          - platform: 'macos-14'
+          - platform: 'macos-15'
             target: ''
             args: '--features tether-usb --bundles app,dmg'
             label: 'macOS (Apple Silicon)'
           # Intel macOS is cross-compiled on an Apple Silicon runner. The dedicated
           # Intel runner (macos-13) is scarce/being retired and can hang in queue,
-          # so we target x86_64 from macos-14 instead — no Intel runner needed.
+          # so we target x86_64 from an Apple Silicon runner instead — no Intel runner needed.
+          # (macos-14 images were retired: jobs on them are cancelled as unsupported.)
           # No tether-usb here: Homebrew on the arm64 runner only carries arm64
           # libgphoto2, so the cross build can't link it — Intel builds ship
           # folder-watch tethering only, same as Windows.
-          - platform: 'macos-14'
+          - platform: 'macos-15'
             target: 'x86_64-apple-darwin'
             args: '--target x86_64-apple-darwin --bundles app,dmg'
             label: 'macOS (Intel)'
