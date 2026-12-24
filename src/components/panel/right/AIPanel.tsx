@@ -56,7 +56,7 @@ import {
 import { Mask, MaskType, SubMask, SubMaskMode, ToolType } from '../../../types/masks';
 import { formatMaskTypeName, getSubMaskName } from '../../../utils/maskNames';
 import { Adjustments, AiPatch } from '../../../utils/adjustments';
-import { OPTION_SEPARATOR } from '../../../types/ui';
+import { OPTION_SEPARATOR, Panel } from '../../../types/ui';
 import { countPatchesOfType, createSubMask, initialDrawParameters } from '../../../utils/maskUtils';
 import Text from '../../ui/Text';
 import PanelHeader from '../../ui/PanelHeader';
@@ -64,7 +64,7 @@ import { TEXT_COLOR_KEYS, TextColors, TextVariants, TextWeights } from '../../..
 import { useEditorStore } from '../../../store/useEditorStore';
 import { useProcessStore } from '../../../store/useProcessStore';
 import AiModelDownloadNotice from '../../ui/AiModelDownloadNotice';
-import { useUIStore } from '../../../store/useUIStore';
+import { releaseEscapeHandler, usableActivePanel, useUIStore } from '../../../store/useUIStore';
 import { useEditorActions } from '../../../hooks/useEditorActions';
 import { useAiMasking } from '../../../hooks/useAiMasking';
 import { useCloudUsage } from '../../../hooks/useCloudUsage';
@@ -72,11 +72,11 @@ import { useDelayedLoading } from '../../../hooks/useDelayedLoading';
 import ToolTile from '../../ui/ToolTile';
 import { StampControls, useVideoRetouch } from '../../../store/videoIntegration';
 
-export const STANDALONE_MASK_TYPES: Mask[] = [Mask.Clone, Mask.Heal, Mask.Liquify, Mask.Retouch];
+const STANDALONE_MASK_TYPES: Mask[] = [Mask.Clone, Mask.Heal, Mask.Liquify, Mask.Retouch];
 
-export const isStandaloneMask = (type?: Mask): boolean => Boolean(type && STANDALONE_MASK_TYPES.includes(type));
+const isStandaloneMask = (type?: Mask): boolean => Boolean(type && STANDALONE_MASK_TYPES.includes(type));
 
-export const isStandaloneContainer = (container?: AiPatch | null): boolean =>
+const isStandaloneContainer = (container?: AiPatch | null): boolean =>
   Boolean(container?.subMasks?.length === 1 && isStandaloneMask(container.subMasks[0].type));
 
 interface DragData {
@@ -423,6 +423,7 @@ export default function AIPanel() {
 
   const activeAiTasks = useProcessStore((s) => s.activeAiTasks);
   const setCustomEscapeHandler = useUIStore((s) => s.setCustomEscapeHandler);
+  const isAiEditing = useUIStore((s) => usableActivePanel(s) === Panel.Ai);
 
   const { setAdjustments } = useEditorActions();
   const {
@@ -550,10 +551,10 @@ export default function AIPanel() {
         onSelectSubMask(null);
       }
     };
-    if (activePatchContainerId || renamingId) setCustomEscapeHandler(handler);
-    else setCustomEscapeHandler(null);
-    return () => setCustomEscapeHandler(null);
+    if ((isAiEditing && activePatchContainerId) || renamingId) setCustomEscapeHandler(handler);
+    return () => releaseEscapeHandler(handler);
   }, [
+    isAiEditing,
     activePatchContainerId,
     activeSubMaskId,
     isActiveContainerStandalone,

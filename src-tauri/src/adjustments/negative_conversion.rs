@@ -3,7 +3,9 @@
 //! conversion lives in `inline` and stands down when this one is enabled.
 
 mod inline;
-pub use inline::{PARAM_KEYS, apply_negative_conversion, effective_is_raw, is_enabled};
+pub use inline::{
+    PARAM_KEYS, apply_negative_conversion, effective_is_raw, fork_film_conversion_enabled, is_enabled,
+};
 
 use crate::decode::formats::is_raw_file;
 use crate::decode::image_loader::load_base_image_raw;

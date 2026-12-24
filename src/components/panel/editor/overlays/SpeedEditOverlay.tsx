@@ -66,6 +66,9 @@ interface SpeedEditDrag {
 }
 
 const canSpeedEdit = () => {
+  // Fork: speed edit is opt-in (Settings → Controls → Speed Edit); off by default so
+  // holding W and the letter keys stay free for the fork's custom shortcuts.
+  if (useSettingsStore.getState().appSettings?.speedEditEnabled !== true) return false;
   const { activeView, isSettingsOpen, openModals } = useUIStore.getState();
   const focusedTag = document.activeElement?.tagName;
   return (

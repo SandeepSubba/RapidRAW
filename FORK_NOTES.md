@@ -208,6 +208,54 @@ npm run typecheck  # 0 errors since the v1.7 sync; the Vite/esbuild build
 npm start          # tauri dev — builds the Rust backend and launches the app
 ```
 
+### v1.7.4 sync notes (upstream main 1ffa50dc, v1.7.4 + 41)
+
+Upstream v1.7.3/v1.7.4 and 41 commits past (+165): an index-backed photo library
+(SQLite under `catalog/`: albums, keywords, duplicates, offline drives, Lightroom
+sync), keyword paths instead of flat tags, an IPTC metadata editor, sidecar-level
+snapshots and edit history, AI object removal, a unified brush, "match camera"
+start looks, HEIC on Linux, a new XMP module (`metadata/xmp/`), filter pills instead
+of `filterCriteria`. 41 files conflicted. How the fork fits:
+
+- **Speed edit is off by default** (user request): `AppSettings.speedEditEnabled`
+  (Rust `speed_edit_enabled`), checked in SpeedEditOverlay's `canSpeedEdit`, toggle in
+  Settings → Controls → Speed Edit. Holding W otherwise takes over W/A/D/Q/E/R/C/V,
+  which collide with the fork's custom shortcuts and held-key chords.
+- **Film negatives in the index.** `images.negative` column (`SidecarFacts.negative`,
+  from `fork_film_conversion_enabled`), surfaced as `ImageFile.is_negative` (badge) and
+  as the filter pill `type:negative` (backend `catalog/query.rs`, frontend
+  `utils/libraryFilter.ts`, "Filter by Negatives" in the view options). The index
+  schema version is upstream's + 1000 (`SCHEMA_VERSION = 1002`) so a mismatch rebuilds
+  the index; bump it to upstream's new value + 1000 whenever upstream bumps it. Saved
+  legacy `negativeStatus` filters migrate to the pill.
+- **Snapshots.** Upstream's snapshots (sidecar `snapshots`, `useSnapshotStore`) replace
+  the fork's (`adjustments.snapshots`). `metadata/sidecar.rs migrate_fork_snapshots`
+  moves old fork snapshots into upstream's list when a sidecar is read; `snapshots`
+  left `defaultAdjustments.json`. The fork's separate `PresetItemDisplay.tsx` went with
+  it; PresetsPanel is upstream's plus the fork's apply-to-selection (preset + strength
+  slider) via `applyToOtherSelected`.
+- **Import culling CLIP.** Upstream's `ClipModels` returns normalised embeddings; the
+  fork's face/aesthetic scoring (`library/tagging/mod.rs` `clip_prompt_probs`) now
+  softmaxes 100 × cosine over `clip_embeddings`, equivalent to the old logits.
+- **Assistant** reads keywords as paths (`keywordLeaf`), labels from `ImageFile.label`,
+  edits keywords through `handleKeywordsChanged`, and writes title/creator/copyright/
+  caption through `set_meta_for_paths` (it still speaks EXIF keys internally).
+- **Library** keeps the fork's manual (drag) order in upstream's sorter and its
+  range-extend / no-wrap Up/Down navigation fed by upstream's `libraryGridLayout`.
+  Root folders stay renamable (only offline drives are blocked).
+- **Export.** Upstream's `export_xmp_packet` (keyword export rules) and TIFF XMP in
+  the encoder replace the fork's keyword packet builder; the fork's ".xmp next to the
+  export" fallback for AVIF/JXL now uses `export_xmp_packet`.
+- **Kept fork behaviour** over upstream rewrites: per-batch worker sizing from free
+  memory (`batch_workers`), GPU context teardown outside the lock, upload cached only
+  after the OOM scope, fork Auto (with `base_look` for exposure, incl. match camera),
+  RAF orientation thumbnail salt (now inside `thumbnail_cache_key`), alpha flattening
+  and CMYK in the decoder, the rotation command (now through `update_sidecar`).
+- `library_cull.rs` refreshed from upstream's `culling.rs` (verbatim, as before).
+- Metadata panel is upstream's IPTC editor; the fork's EXIF creator editor is gone
+  (`update_exif_fields` was removed upstream). Values typed into the old editor stay in
+  the sidecar's EXIF block.
+
 ### upstream main 3bfbaa5e sync notes (v1.7.2 + 53)
 
 Unreleased upstream main past v1.7.2: AI shake reduction (one "Enhance" section with

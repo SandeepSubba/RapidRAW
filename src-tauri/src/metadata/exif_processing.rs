@@ -215,7 +215,7 @@ fn apex_f_number(aperture_value: f32) -> f32 {
     2f32.powf(aperture_value / 2.0)
 }
 
-fn exposure_time_in(map: &HashMap<String, String>) -> Option<f32> {
+pub fn exposure_time_in(map: &HashMap<String, String>) -> Option<f32> {
     let Some(text) = map.get("ExposureTime") else {
         return map
             .get("ShutterSpeedValue")?
@@ -235,7 +235,7 @@ fn exposure_time_in(map: &HashMap<String, String>) -> Option<f32> {
     }
 }
 
-fn iso_in(map: &HashMap<String, String>) -> Option<u32> {
+pub fn iso_in(map: &HashMap<String, String>) -> Option<u32> {
     map.get("ISOSpeed")
         .or(map.get("PhotographicSensitivity"))
         .or(map.get("ISOSpeedRatings"))?
@@ -393,7 +393,6 @@ pub fn extract_metadata(file_bytes: &[u8]) -> Option<HashMap<String, String>> {
                     {
                         let val = v[0].num as f32 / v[0].denom as f32;
                         map.insert("FocalLength".to_string(), val.to_string());
-                        map.insert("FocalLengthIn35mmFilm".to_string(), val.to_string());
                     }
                 }
                 exif::Tag::PhotographicSensitivity | exif::Tag::ISOSpeed => {
@@ -644,7 +643,6 @@ pub fn extract_metadata(file_bytes: &[u8]) -> Option<HashMap<String, String>> {
     if let Some(r) = exif.focal_length {
         let val = fmt_rat(&r);
         insert_if_present("FocalLength", val.to_string());
-        insert_if_present("FocalLengthIn35mmFilm", val.to_string());
     }
 
     if let Some(r) = exif.exposure_bias {
@@ -931,35 +929,6 @@ pub fn write_rrexif_sidecar(source_path_str: &str, target_image_path: &Path) -> 
     .map_err(|e| format!("Failed to write sidecar: {}", e))
 }
 
-/// Keywords have no home in EXIF as little_exif exposes it — there is no
-/// XPKeywords variant and no raw-tag escape hatch — so they go out as an XMP
-/// `dc:subject` bag instead. That is the format every DAM reads (Lightroom,
-/// Bridge, digiKam), and it is the one this app already parses on the way in,
-/// via `file_management::extract_xmp_tags`, so a round-trip preserves them.
-fn build_xmp_packet(tags: &[String]) -> String {
-    // XML-escape: a tag is free text and may legitimately contain & or <.
-    let esc = |s: &str| {
-        s.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    };
-    let items = tags
-        .iter()
-        .map(|t| format!("<rdf:li>{}</rdf:li>", esc(t)))
-        .collect::<Vec<_>>()
-        .join("");
-
-    format!(
-        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\
-<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\
-<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
-<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\
-<dc:subject><rdf:Bag>{items}</rdf:Bag></dc:subject>\
-</rdf:Description></rdf:RDF></x:xmpmeta>\
-<?xpacket end=\"w\"?>"
-    )
-}
-
 /// Did an XMP packet actually make it into these bytes?
 ///
 /// The caller uses this to decide whether a `.xmp` sidecar is still needed: a
@@ -972,284 +941,9 @@ pub fn has_embedded_xmp(image_bytes: &[u8]) -> bool {
         .any(|w| w == b"dc:subject>")
 }
 
-/// Build the XMP packet for an image's sidecar tags, if it has any.
-pub fn xmp_packet_for_source(original_path: &Path) -> Option<String> {
-    let tags = load_primary_metadata(original_path)
-        .tags
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|t| !t.trim().is_empty())
-        .collect::<Vec<_>>();
-    if tags.is_empty() {
-        None
-    } else {
-        Some(build_xmp_packet(&tags))
-    }
-}
-
-/// Embed an XMP packet into an encoded TIFF as IFD entry 700.
-///
-/// Rather than widening IFD0 in place — which would push every value offset
-/// after it and require rewriting the whole file — this appends the packet and a
-/// fresh copy of the IFD at the end, then repoints the header at the new IFD.
-/// Existing entries keep their original offsets verbatim, so nothing that worked
-/// before can break. The old IFD is left orphaned, which readers never visit.
-fn insert_xmp_into_tiff(tiff: &mut Vec<u8>, xmp: &str) -> Result<(), String> {
-    const TAG_XMP: u16 = 700;
-    const TYPE_BYTE: u16 = 1;
-
-    if tiff.len() < 8 {
-        return Err("not a TIFF (too short)".to_string());
-    }
-    let le = match &tiff[0..2] {
-        b"II" => true,
-        b"MM" => false,
-        _ => return Err("not a TIFF (bad byte-order mark)".to_string()),
-    };
-    let u16_at = |b: &[u8], o: usize| -> u16 {
-        if le { u16::from_le_bytes([b[o], b[o + 1]]) } else { u16::from_be_bytes([b[o], b[o + 1]]) }
-    };
-    let u32_at = |b: &[u8], o: usize| -> u32 {
-        if le {
-            u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
-        } else {
-            u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
-        }
-    };
-    let put_u16 = |v: u16| -> [u8; 2] { if le { v.to_le_bytes() } else { v.to_be_bytes() } };
-    let put_u32 = |v: u32| -> [u8; 4] { if le { v.to_le_bytes() } else { v.to_be_bytes() } };
-
-    // 42 is classic TIFF; 43 is BigTIFF, whose 8-byte offsets this doesn't handle.
-    if u16_at(tiff, 2) != 42 {
-        return Err("unsupported TIFF variant (BigTIFF?)".to_string());
-    }
-
-    let ifd_offset = u32_at(tiff, 4) as usize;
-    if ifd_offset + 2 > tiff.len() {
-        return Err("TIFF IFD offset out of range".to_string());
-    }
-    let count = u16_at(tiff, ifd_offset) as usize;
-    let entries_start = ifd_offset + 2;
-    let entries_end = entries_start + count * 12;
-    if entries_end + 4 > tiff.len() {
-        return Err("TIFF IFD truncated".to_string());
-    }
-
-    let entries: Vec<&[u8]> = (0..count)
-        .map(|i| &tiff[entries_start + i * 12..entries_start + (i + 1) * 12])
-        .collect();
-
-    // Already tagged (re-export of an XMP-bearing file): leave it alone rather
-    // than write a second, conflicting entry.
-    if entries.iter().any(|e| u16_at(e, 0) == TAG_XMP) {
-        return Ok(());
-    }
-
-    let next_ifd = u32_at(tiff, entries_end);
-    let entries: Vec<Vec<u8>> = entries.iter().map(|e| e.to_vec()).collect();
-
-    // Values must sit at an even offset per the spec.
-    if tiff.len() % 2 != 0 {
-        tiff.push(0);
-    }
-    let xmp_offset = tiff.len();
-    let xmp_len: u32 = xmp
-        .len()
-        .try_into()
-        .map_err(|_| "XMP packet too large for a TIFF entry".to_string())?;
-    tiff.extend_from_slice(xmp.as_bytes());
-
-    if tiff.len() % 2 != 0 {
-        tiff.push(0);
-    }
-    let new_ifd_offset = tiff.len();
-
-    let mut xmp_entry = Vec::with_capacity(12);
-    xmp_entry.extend_from_slice(&put_u16(TAG_XMP));
-    xmp_entry.extend_from_slice(&put_u16(TYPE_BYTE));
-    xmp_entry.extend_from_slice(&put_u32(xmp_len));
-    xmp_entry.extend_from_slice(&put_u32(xmp_offset as u32));
-
-    // The spec requires entries in ascending tag order.
-    let mut all: Vec<Vec<u8>> = entries;
-    let insert_at = all
-        .iter()
-        .position(|e| u16_at(e, 0) > TAG_XMP)
-        .unwrap_or(all.len());
-    all.insert(insert_at, xmp_entry);
-
-    tiff.extend_from_slice(&put_u16(all.len() as u16));
-    for e in &all {
-        tiff.extend_from_slice(e);
-    }
-    tiff.extend_from_slice(&put_u32(next_ifd));
-
-    // Repoint the header at the IFD we just wrote.
-    let ptr = put_u32(new_ifd_offset as u32);
-    tiff[4..8].copy_from_slice(&ptr);
-    Ok(())
-}
-
-/// Write only the keyword packet for formats where the EXIF path is skipped.
-pub(crate) fn write_xmp_only(image_bytes: &mut Vec<u8>, original_path: &Path, format: &str) {
-    let Some(xmp) = xmp_packet_for_source(original_path) else {
-        return;
-    };
-    let result = match format {
-        "tiff" => insert_xmp_into_tiff(image_bytes, &xmp),
-        _ => Ok(()),
-    };
-    if let Err(e) = result {
-        log::warn!("Failed to write XMP keywords: {}", e);
-    }
-}
-
 #[cfg(test)]
 mod xmp_tests {
     use super::*;
-    use crate::metadata::export_metadata::{ExportXmp, write_image_with_metadata};
-    use crate::metadata::sidecar::ImageMetadata;
-
-    /// Minimal but structurally real JPEG: SOI, an APP0/JFIF segment, then EOI.
-    fn tiny_jpeg() -> Vec<u8> {
-        let mut v = vec![0xFF, 0xD8];
-        let jfif: &[u8] = b"JFIF\0\x01\x02\0\0\x01\0\x01\0\0";
-        v.extend_from_slice(&[0xFF, 0xE0]);
-        v.extend_from_slice(&((jfif.len() + 2) as u16).to_be_bytes());
-        v.extend_from_slice(jfif);
-        v.extend_from_slice(&[0xFF, 0xD9]);
-        v
-    }
-
-    #[test]
-    fn round_trips_through_the_apps_own_tag_parser() {
-        let tags = vec!["landscape".to_string(), "black & white".to_string()];
-        let xmp = build_xmp_packet(&tags);
-        // The importer is the real consumer — what we write it must read back.
-        let parsed = crate::metadata::xmp::extract_xmp_tags(&xmp);
-        assert_eq!(parsed, tags, "ampersand must survive escape + parse");
-    }
-
-    /// End-to-end: a real `.rrdata` sidecar on disk -> exported JPEG -> tags
-    /// parsed back out by the importer's own XMP parser.
-    #[test]
-    fn sidecar_tags_reach_the_exported_jpeg() {
-        use image::{DynamicImage, RgbImage};
-
-        let dir = std::env::temp_dir().join(format!("rr-xmp-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let source = dir.join("frame.jpg");
-
-        // A real source file must exist: the writer bails early otherwise.
-        let img = DynamicImage::ImageRgb8(RgbImage::new(8, 8));
-        img.save(&source).unwrap();
-
-        // Sidecar in the app's own on-disk shape (`<file>.rrdata`).
-        let meta = ImageMetadata {
-            tags: Some(vec!["pizza".to_string(), "black & white".to_string()]),
-            ..Default::default()
-        };
-        std::fs::write(
-            get_primary_sidecar_path(&source),
-            serde_json::to_string(&meta).unwrap(),
-        )
-        .unwrap();
-
-        let mut bytes = std::fs::read(&source).unwrap();
-        write_image_with_metadata(
-            &mut bytes,
-            source.to_str().unwrap(),
-            "jpg",
-            false,
-            &ExportXmp::from_metadata(&meta),
-            None,
-            true,
-        )
-        .unwrap();
-
-        let text = String::from_utf8_lossy(&bytes);
-        let parsed = crate::metadata::xmp::extract_xmp_tags(&text);
-        assert_eq!(parsed, vec!["pizza".to_string(), "black & white".to_string()]);
-
-        // Still a valid JPEG after the splice.
-        assert_eq!(&bytes[0..2], &[0xFF, 0xD8]);
-        assert!(image::load_from_memory(&bytes).is_ok(), "must still decode");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn png_keywords_land_in_an_itxt_chunk_before_iend() {
-        use image::{DynamicImage, RgbImage};
-        let dir = std::env::temp_dir().join(format!("rr-png-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let source = dir.join("frame.png");
-        DynamicImage::ImageRgb8(RgbImage::new(8, 8)).save(&source).unwrap();
-
-        let meta = ImageMetadata {
-            tags: Some(vec!["pizza".to_string(), "black & white".to_string()]),
-            ..Default::default()
-        };
-        std::fs::write(
-            get_primary_sidecar_path(&source),
-            serde_json::to_string(&meta).unwrap(),
-        )
-        .unwrap();
-
-        let mut bytes = std::fs::read(&source).unwrap();
-        write_image_with_metadata(
-            &mut bytes,
-            source.to_str().unwrap(),
-            "png",
-            false,
-            &ExportXmp::from_metadata(&meta),
-            None,
-            true,
-        )
-        .unwrap();
-
-        let text = String::from_utf8_lossy(&bytes);
-        assert!(text.contains("XML:com.adobe.xmp"), "must use the spec keyword");
-        assert_eq!(
-            crate::metadata::xmp::extract_xmp_tags(&text),
-            vec!["pizza".to_string(), "black & white".to_string()]
-        );
-
-        // The chunk must precede IEND, and the file must still decode.
-        let itxt = bytes.windows(4).position(|w| w == b"iTXt").unwrap();
-        let iend = bytes.windows(4).rposition(|w| w == b"IEND").unwrap();
-        assert!(itxt < iend, "iTXt must come before IEND");
-        assert!(image::load_from_memory(&bytes).is_ok(), "PNG must still decode");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_format_we_cannot_embed_leaves_the_bytes_untouched() {
-        use image::{DynamicImage, RgbImage};
-        let dir = std::env::temp_dir().join(format!("rr-avif-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let source = dir.join("frame.png");
-        DynamicImage::ImageRgb8(RgbImage::new(8, 8)).save(&source).unwrap();
-        let meta = ImageMetadata { tags: Some(vec!["t".to_string()]), ..Default::default() };
-        std::fs::write(get_primary_sidecar_path(&source), serde_json::to_string(&meta).unwrap()).unwrap();
-
-        let mut bytes = std::fs::read(&source).unwrap();
-        let before = bytes.clone();
-        write_image_with_metadata(
-            &mut bytes,
-            source.to_str().unwrap(),
-            "avif",
-            false,
-            &ExportXmp::from_metadata(&meta),
-            None,
-            true,
-        )
-        .unwrap();
-        assert_eq!(bytes, before, "avif must be left for the sidecar path");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
     fn encode_tiff(w: u32, h: u32) -> Vec<u8> {
         let mut buf = std::io::Cursor::new(Vec::new());
@@ -1257,72 +951,6 @@ mod xmp_tests {
             .write_to(&mut buf, image::ImageFormat::Tiff)
             .unwrap();
         buf.into_inner()
-    }
-
-    #[test]
-    fn tiff_keywords_embed_and_the_image_still_decodes() {
-        let mut tiff = encode_tiff(8, 8);
-        let tags = vec!["pizza".to_string(), "black & white".to_string()];
-        insert_xmp_into_tiff(&mut tiff, &build_xmp_packet(&tags)).unwrap();
-
-        assert_eq!(
-            crate::metadata::xmp::extract_xmp_tags(&String::from_utf8_lossy(&tiff)),
-            tags
-        );
-        let decoded = image::load_from_memory(&tiff).expect("TIFF must still decode");
-        assert_eq!(decoded.width(), 8);
-        assert!(has_embedded_xmp(&tiff));
-    }
-
-    #[test]
-    fn tiff_ifd_stays_sorted_and_gains_exactly_one_entry() {
-        let before = encode_tiff(4, 4);
-        let le = &before[0..2] == b"II";
-        let rd16 = |b: &[u8], o: usize| if le {
-            u16::from_le_bytes([b[o], b[o + 1]])
-        } else {
-            u16::from_be_bytes([b[o], b[o + 1]])
-        };
-        let rd32 = |b: &[u8], o: usize| if le {
-            u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
-        } else {
-            u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
-        };
-
-        let n_before = rd16(&before, rd32(&before, 4) as usize);
-
-        let mut after = before.clone();
-        insert_xmp_into_tiff(&mut after, &build_xmp_packet(&["x".to_string()])).unwrap();
-
-        let ifd = rd32(&after, 4) as usize;
-        let n_after = rd16(&after, ifd);
-        assert_eq!(n_after, n_before + 1, "exactly one new entry");
-
-        let mut tags: Vec<u16> = (0..n_after as usize)
-            .map(|i| rd16(&after, ifd + 2 + i * 12))
-            .collect();
-        let sorted = { let mut t = tags.clone(); t.sort_unstable(); t };
-        assert_eq!(tags, sorted, "IFD entries must stay in ascending tag order");
-        assert!(tags.contains(&700), "XMP tag must be present");
-        tags.dedup();
-        assert_eq!(tags.len(), n_after as usize, "no duplicate tags");
-    }
-
-    #[test]
-    fn tiff_is_not_double_tagged_on_re_export() {
-        let mut tiff = encode_tiff(4, 4);
-        insert_xmp_into_tiff(&mut tiff, &build_xmp_packet(&["one".to_string()])).unwrap();
-        let once = tiff.clone();
-        insert_xmp_into_tiff(&mut tiff, &build_xmp_packet(&["two".to_string()])).unwrap();
-        assert_eq!(tiff, once, "second write must be a no-op, not a rival entry");
-    }
-
-    #[test]
-    fn tiff_rejects_garbage_rather_than_mangling_it() {
-        let mut junk = vec![b'X'; 64];
-        let before = junk.clone();
-        assert!(insert_xmp_into_tiff(&mut junk, "<x/>").is_err());
-        assert_eq!(junk, before);
     }
 
     #[test]
@@ -1502,4 +1130,11 @@ pub fn truncate_large_exif(value: &str) -> String {
     }
 
     value.to_string()
+}
+
+pub fn read_exif_from_path(path: &Path) -> Option<Exif> {
+    match file_ops::read_file_mapped(path) {
+        Ok(mmap) => read_exif(&mmap),
+        Err(_) => read_exif(&fs::read(path).ok()?),
+    }
 }

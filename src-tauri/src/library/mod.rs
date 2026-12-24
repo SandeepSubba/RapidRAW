@@ -4,6 +4,7 @@ pub mod culling;
 pub mod library_cull;
 pub mod file_ops;
 pub mod folders;
+pub mod history;
 pub mod listing;
 pub mod manual_order;
 pub mod preset_converter;

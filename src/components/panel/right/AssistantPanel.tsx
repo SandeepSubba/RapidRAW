@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { keywordLeaf } from '../../../utils/keywords';
 import { invoke } from '@tauri-apps/api/core';
 import {
   Bot,
@@ -293,6 +294,50 @@ function readCurrentMetadata(exif: any): Record<string, string> {
   return out;
 }
 
+// Upstream v1.7.4 keeps title, caption, creator and copyright in the sidecar's
+// metadata (the IPTC editor) instead of the EXIF block. The assistant still speaks
+// in EXIF keys, so writes are mapped onto set_meta_for_paths and reads layer the
+// sidecar values over the file's EXIF.
+const EXIF_TO_META_FIELD: Record<string, 'title' | 'caption' | 'creator' | 'copyright'> = {
+  ImageDescription: 'title',
+  UserComment: 'caption',
+  Artist: 'creator',
+  Copyright: 'copyright',
+};
+
+async function writeMetadataPatch(paths: string[], exifPatch: Record<string, string>) {
+  const patch: Record<string, string> = {};
+  Object.entries(exifPatch).forEach(([key, value]) => {
+    const field = EXIF_TO_META_FIELD[key];
+    if (field) patch[field] = value;
+  });
+  if (Object.keys(patch).length > 0) await invoke(Invokes.SetMetaForPaths, { paths, patch });
+}
+
+async function loadMetadataAsExif(paths: string[]): Promise<Record<string, Record<string, string>>> {
+  const out: Record<string, Record<string, string>> = {};
+  for (let i = 0; i < paths.length; i += 100) {
+    try {
+      const metas: Record<string, any> = await invoke(Invokes.LoadMetaForPaths, { paths: paths.slice(i, i + 100) });
+      Object.entries(metas).forEach(([path, meta]) => {
+        const exif: Record<string, string> = {};
+        Object.entries(EXIF_TO_META_FIELD).forEach(([key, field]) => {
+          if (meta?.[field]) exif[key] = meta[field];
+        });
+        out[path] = exif;
+      });
+    } catch {
+      // Unreadable sidecars fall back to the EXIF values.
+    }
+  }
+  return out;
+}
+
+async function currentMetadataFor(path: string, exif: any): Promise<Record<string, string>> {
+  const fromSidecar = (await loadMetadataAsExif([path]))[path] ?? {};
+  return readCurrentMetadata({ ...(exif || {}), ...fromSidecar });
+}
+
 function formatMetadata(patch: Record<string, string>): string {
   return Object.entries(patch)
     .map(([k, v]) => `${EXIF_TO_FRIENDLY[k] || k}: ${v || '(cleared)'}`)
@@ -440,14 +485,14 @@ async function buildLibraryContext(): Promise<Record<string, any> | null> {
       // An unreadable file is listed without a title rather than failing the question.
     }
   }
+  const sidecarMeta = await loadMetadataAsExif(list.map((img) => img.path));
   const images = list.map((img) => {
-    const title = readCurrentMetadata(img.exif || fetched[img.path] || null).title;
+    const title = readCurrentMetadata({ ...(img.exif || fetched[img.path] || {}), ...(sidecarMeta[img.path] || {}) })
+      .title;
     const rating = imageRatings[img.path] ?? img.rating;
-    const allTags = img.tags || [];
-    const label = allTags.find((tg) => tg.startsWith('color:'))?.slice(6);
-    const tags = allTags
-      .filter((tg) => !tg.startsWith('color:'))
-      .map((tg) => (tg.startsWith('user:') ? tg.slice(5) : tg));
+    const label = img.label || undefined;
+    // Keywords are paths since upstream v1.7.4; the assistant works with their leaf names.
+    const tags = (img.keywords || []).map(keywordLeaf);
     return {
       file: fileNameOf(img.path),
       ...(title ? { title } : {}),
@@ -1399,7 +1444,7 @@ export default function AssistantPanel() {
   const { setAdjustments } = useEditorActions();
   // Generative replace (object removal with a prompt) may need the cloud token.
   const { getToken } = useAuth();
-  const { handleUpdateExif, handleRate, handleSetFlag, handleSetColorLabel, handleTagsChanged, handleRenameToName } =
+  const { handleRate, handleSetFlag, handleSetColorLabel, handleKeywordsChanged, handleRenameToName } =
     useLibraryActions();
   const selectedImage = useEditorStore((s) => s.selectedImage);
   const scanPreviewReady = useScannerStore((st) => !!st.previewData);
@@ -1486,30 +1531,20 @@ export default function AssistantPanel() {
       }
 
       const hasMeta = Object.keys(metaPatch).length > 0;
-      if (hasMeta) await handleUpdateExif([path], metaPatch);
+      if (hasMeta) await writeMetadataPatch([path], metaPatch);
 
       const orgParts: Array<string> = [];
 
       const { add, remove } = normalizeTags(response?.tags);
       if (add.length || remove.length) {
+        // Keywords are paths since upstream v1.7.4. The assistant names leaves: an added
+        // one becomes a top-level keyword; a removal drops every path with that leaf.
         const img = useLibraryStore.getState().imageList.find((i) => i.path === path);
-        let tagObjs = (img?.tags || [])
-          .filter((tg: string) => !tg.startsWith('color:'))
-          .map((tg: string) => ({ tag: tg.startsWith('user:') ? tg.slice(5) : tg, isUser: tg.startsWith('user:') }));
-        for (const tag of add) {
-          if (!tagObjs.some((o) => o.tag === tag)) {
-            await invoke(Invokes.AddTagForPaths, { paths: [path], tag: `user:${tag}` });
-            tagObjs.push({ tag, isUser: true });
-          }
-        }
-        for (const tag of remove) {
-          const existing = tagObjs.find((o) => o.tag === tag);
-          if (existing) {
-            await invoke(Invokes.RemoveTagForPaths, { paths: [path], tag: existing.isUser ? `user:${tag}` : tag });
-            tagObjs = tagObjs.filter((o) => o.tag !== tag);
-          }
-        }
-        handleTagsChanged([path], tagObjs);
+        const current = img?.keywords || [];
+        const toAdd = add.filter((tag) => !current.some((k) => keywordLeaf(k) === tag)).map((tag) => [tag]);
+        const toRemove = current.filter((k) => remove.includes(keywordLeaf(k)));
+        if (toAdd.length) await handleKeywordsChanged([path], { add: toAdd });
+        if (toRemove.length) await handleKeywordsChanged([path], { remove: toRemove });
         if (add.length) orgParts.push(`tags +${add.join(', +')}`);
         if (remove.length) orgParts.push(`tags -${remove.join(', -')}`);
       }
@@ -1543,8 +1578,7 @@ export default function AssistantPanel() {
       if (typeof response?.colorLabel === 'string') {
         const c = response.colorLabel.trim().toLowerCase();
         if (VALID_COLORS.has(c)) {
-          const curTags = useLibraryStore.getState().imageList.find((i) => i.path === path)?.tags || [];
-          const curColor = curTags.find((tg: string) => tg.startsWith('color:'))?.slice(6) || null;
+          const curColor = useLibraryStore.getState().imageList.find((i) => i.path === path)?.label || null;
           if (curColor !== c) handleSetColorLabel(c, [path]);
           orgParts.push(`label ${c}`);
         }
@@ -1560,7 +1594,7 @@ export default function AssistantPanel() {
 
       return { metaPatch: hasMeta ? metaPatch : null, org: orgParts.length ? orgParts.join(' · ') : null };
     },
-    [handleUpdateExif, handleRate, handleSetFlag, handleSetColorLabel, handleTagsChanged, handleRenameToName],
+    [handleRate, handleSetFlag, handleSetColorLabel, handleKeywordsChanged, handleRenameToName],
   );
 
   // Where a library cull writes: the same rating / flag / label actions as the
@@ -1574,7 +1608,7 @@ export default function AssistantPanel() {
         return {
           rating: st.imageRatings[path] ?? img?.rating ?? 0,
           flag: img?.flag ?? null,
-          label: img?.tags?.find((tg: string) => tg.startsWith('color:'))?.slice(6) ?? null,
+          label: img?.label ?? null,
         };
       },
       apply: (path, d) => {
@@ -1594,7 +1628,7 @@ export default function AssistantPanel() {
           }
         }
         if (d.colorLabel) {
-          const current = img?.tags?.find((tg: string) => tg.startsWith('color:'))?.slice(6) ?? null;
+          const current = img?.label ?? null;
           if (current !== d.colorLabel) {
             handleSetColorLabel(d.colorLabel, [path]);
             changes.push('label');
@@ -2067,7 +2101,7 @@ export default function AssistantPanel() {
               prepared?.fullWidth && prepared?.fullHeight
                 ? { width: prepared.fullWidth, height: prepared.fullHeight }
                 : null;
-            const meta = readCurrentMetadata(imageList.find((i) => i.path === path)?.exif || {});
+            const meta = await currentMetadataFor(path, imageList.find((i) => i.path === path)?.exif || {});
             // Same inspect loop as single-image chat: small label text ("gms",
             // codes) is often illegible at attachment size — let the model pull
             // a native-resolution region before it commits values to tags.
@@ -2375,7 +2409,8 @@ export default function AssistantPanel() {
         response = await invoke(Invokes.AssistantChat, {
           messages: loopHistory,
           adjustments: loopAppTurn ? { ...baseContext, _appTurn: loopAppTurn } : baseContext,
-          currentMetadata: scannerMode || !currentImage ? null : readCurrentMetadata(currentImage.exif),
+          currentMetadata:
+            scannerMode || !currentImage ? null : await currentMetadataFor(currentImage.path, currentImage.exif),
           images: loopImages,
           model: selectedModel || null,
         });
@@ -2618,7 +2653,7 @@ export default function AssistantPanel() {
               _canvas: viewCanvas,
               _appTurn: { kind: 'result_attached', round, maxRounds: MAX_REVIEW_ROUNDS },
             },
-            currentMetadata: readCurrentMetadata(currentImage.exif),
+            currentMetadata: await currentMetadataFor(currentImage.path, currentImage.exif),
             images: [rendered],
             model: selectedModel || null,
           });

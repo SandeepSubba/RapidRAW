@@ -4,6 +4,7 @@ import { ImageFile, ImageFlag } from '../types/library';
 import { Panel } from '../types/ui';
 import { ExifOverlay, LibraryViewMode } from '../types/settings';
 import {
+  actionFor,
   ADJUSTMENT_NUDGES,
   comboCandidates,
   comboMapFor,
@@ -13,7 +14,7 @@ import {
 } from '../utils/keyboardUtils';
 
 import { cancelCanvasTool, getZoomContentSize, getZoomPercent, useEditorStore } from '../store/useEditorStore';
-import { useLibraryStore } from '../store/useLibraryStore';
+import { LibraryGridLayout, useLibraryStore } from '../store/useLibraryStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import {
   isPanelVisible,
@@ -32,6 +33,7 @@ import {
   canOpenInEditor,
   newVideoProject,
   openProjectSwitcher,
+  photoEditHistory,
   programCanvas,
   projectMediaRating,
   shortcutEditorState,
@@ -39,9 +41,22 @@ import {
   videoShortcutMatcher,
 } from '../store/videoIntegration';
 import { deleteActivePenPoint, hasActivePenPoint } from '../components/panel/editor/overlays/ShapeMaskOverlay';
+import { shortcutTargets, toggleSetKeyword } from '../store/useOrganizeStore';
+import { targetAlbumId } from '../store/useNavigatorStore';
+import { addToAlbum } from '../utils/libraryOps';
+import { isImmichAlbumId } from '../utils/immichApi';
 
 const SPEED_EDIT_IMAGE_DIRECTIONS: Record<string, number> = { KeyQ: -1, KeyE: 1 };
-const NON_TEXT_INPUT_TYPES = new Set(['checkbox', 'radio', 'range', 'button', 'submit', 'reset', 'color', 'file']);
+export const NON_TEXT_INPUT_TYPES = new Set([
+  'checkbox',
+  'radio',
+  'range',
+  'button',
+  'submit',
+  'reset',
+  'color',
+  'file',
+]);
 
 const getParentFolder = (path: string) => {
   const physicalPath = path.split('?vc=')[0];
@@ -390,23 +405,17 @@ export const useKeyboardShortcuts = ({
         },
       },
       undo: {
-        shouldFire: (s: any) =>
-          s.ui.activeView === 'editor' &&
-          !!s.editor.selectedImage &&
-          (s.editor.historyIndex > 0 || s.editor.adjustments !== s.editor.history[s.editor.historyIndex]),
-        execute: (e: any, s: any) => {
+        shouldFire: (s: any) => s.ui.activeView === 'editor' && !!s.editor.selectedImage && photoEditHistory().canUndo,
+        execute: (e: any) => {
           e.preventDefault();
-          s.editor.undo();
+          photoEditHistory().undo();
         },
       },
       redo: {
-        shouldFire: (s: any) =>
-          s.ui.activeView === 'editor' &&
-          !!s.editor.selectedImage &&
-          s.editor.historyIndex < s.editor.history.length - 1,
-        execute: (e: any, s: any) => {
+        shouldFire: (s: any) => s.ui.activeView === 'editor' && !!s.editor.selectedImage && photoEditHistory().canRedo,
+        execute: (e: any) => {
           e.preventDefault();
-          s.editor.redo();
+          photoEditHistory().redo();
         },
       },
       // Lightroom's O: show / hide the red mask overlay while masking.
@@ -471,6 +480,13 @@ export const useKeyboardShortcuts = ({
         execute: (e: any, s: any) => {
           e.preventDefault();
           s.ui.setPanel(Panel.Presets);
+        },
+      },
+      toggle_history: {
+        shouldFire: () => true,
+        execute: (e: KeyboardEvent, s: ShortcutState) => {
+          e.preventDefault();
+          s.ui.setPanel(Panel.History);
         },
       },
       toggle_metadata: {
@@ -721,6 +737,27 @@ export const useKeyboardShortcuts = ({
           handleSetColorLabel('purple');
         },
       },
+      ...Object.fromEntries(
+        Array.from({ length: 9 }, (_, index) => [
+          `keyword_set_${index + 1}`,
+          {
+            shouldFire: (s: ShortcutState) => s.ui.activeView === 'library' || !!s.editor.selectedImage,
+            execute: (e: KeyboardEvent) => {
+              e.preventDefault();
+              toggleSetKeyword(index);
+            },
+          },
+        ]),
+      ),
+      add_to_target_album: {
+        shouldFire: (s: ShortcutState) =>
+          (s.ui.activeView === 'library' || !!s.editor.selectedImage) && !isImmichAlbumId(s.library.activeAlbumId),
+        execute: (e: KeyboardEvent) => {
+          e.preventDefault();
+          if (e.repeat) return;
+          void addToAlbum(targetAlbumId(), shortcutTargets(), true);
+        },
+      },
       brush_size_up: {
         shouldFire: (s: any) =>
           s.ui.activeView === 'editor' &&
@@ -964,9 +1001,23 @@ export const useKeyboardShortcuts = ({
           const isVertical = e.code === 'ArrowUp' || e.code === 'ArrowDown';
 
           // Up/Down follow the grid as drawn (upstream): the item in the next row
-          // closest to the current one's centre. Rows come from LibraryGrid, so
-          // folder headers in recursive view and short last rows are handled.
-          const gridRows: Array<Array<{ path: string; center: number }>> = s.library.libraryGridRows ?? [];
+          // closest to the current one's centre. Rows come from upstream's
+          // libraryGridLayout, so folder headers in recursive view and short last
+          // rows are handled; the fork keeps its range-extend / no-wrap handling below.
+          const layout: LibraryGridLayout | null = s.library.libraryGridLayout;
+          const gridRows: Array<Array<{ path: string; center: number }>> = layout
+            ? layout.rows
+                .filter((row) => row.type === 'images')
+                .map((row) => {
+                  let x = 0;
+                  return (row.images ?? []).map((image, i) => {
+                    const width = row.justifiedWidths ? row.justifiedWidths[i] : layout.itemWidth;
+                    const center = x + width / 2;
+                    x += width + layout.gap;
+                    return { path: image.path, center };
+                  });
+                })
+            : [];
           let targetPath: string | null = null;
           let list = sortedListRef.current;
           const rowIndex = isVertical ? gridRows.findIndex((row) => row.some((item) => item.path === activePath)) : -1;
@@ -1126,7 +1177,7 @@ export const useKeyboardShortcuts = ({
         return;
       }
 
-      const action = candidates.map((key) => comboMap.get(key)).find(Boolean);
+      const action = actionFor(event, comboMap, state.settings.osPlatform);
 
       if (action && blocksPhotoAction(action)) {
         event.preventDefault();

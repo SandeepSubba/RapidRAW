@@ -69,10 +69,9 @@ pub struct DriveInfo {
 /// removable ones but still lets the user pick any.
 #[tauri::command]
 pub fn list_source_drives() -> Result<Vec<DriveInfo>, String> {
-    let disks = Disks::new_with_refreshed_list();
+    let disks = Disks::new_with_refreshed_list().map_err(|e| e.to_string())?;
 
     let mut drives: Vec<DriveInfo> = disks
-        .list()
         .iter()
         .map(|disk| {
             let mount = disk.mount_point().to_string_lossy().to_string();
@@ -406,7 +405,7 @@ pub async fn score_for_import(
             for (i, p) in face_paths.iter().enumerate() {
                 let _ = app_handle.emit("sd-import-score-progress", serde_json::json!({ "current": i + 1, "total": face_total, "stage": "Analyzing photos (faces, focus, composition)…" }));
                 if let Ok((full, img)) = crate::library::culling::load_face_images(p, &settings) {
-                    match crate::library::tagging::score_faces(&img, &full, &face, &clip.model, &clip.tokenizer) {
+                    match crate::library::tagging::score_faces(&img, &full, &face, &clip) {
                         Ok(Some(cues)) => {
                             people.insert((*p).clone(), cues);
                         }
@@ -418,7 +417,7 @@ pub async fn score_for_import(
                             // missed focus plane still looks sharp.
                             let best = crate::library::culling::best_region_sharpness(&full);
                             let aesthetic =
-                                crate::library::tagging::clip_aesthetic(&img, &clip.model, &clip.tokenizer)
+                                crate::library::tagging::clip_aesthetic(&img, &clip)
                                     .unwrap_or(0.5);
                             nonpeople.insert((*p).clone(), [overall, best, aesthetic]);
                         }

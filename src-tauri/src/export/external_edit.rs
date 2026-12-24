@@ -303,7 +303,8 @@ fn spawn_external_edit_watcher(app_handle: tauri::AppHandle, path: String, origi
 fn carry_library_metadata(source_virtual_path: &str, output: &str) {
     let source_meta =
         crate::metadata::sidecar::load_sidecar(&parse_virtual_path(source_virtual_path).1);
-    if source_meta.rating == 0 && source_meta.tags.is_none() && source_meta.exif.is_none() {
+    let meta = &source_meta.meta;
+    if meta.rating == 0 && meta.label.is_none() && meta.keywords.is_empty() && source_meta.exif.is_none() {
         return;
     }
     let edit_meta = crate::metadata::sidecar::ImageMetadata {

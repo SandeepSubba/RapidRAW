@@ -1,7 +1,6 @@
 use crate::app::state::AppState;
-use crate::render::adjustment_utils::effective_baseline_exposure;
 use crate::decode::white_balance::{self, WhiteBalance};
-use crate::render::adjustment_utils::is_tool_active;
+use crate::render::adjustment_utils::{base_look, is_tool_active};
 use crate::render::color_space::{working_luma, working_to_srgb};
 use crate::render::uniforms::get_all_adjustments_from_json;
 use crate::render::image_processing::{apply_exposure, downscale_f32_image};
@@ -1039,12 +1038,15 @@ pub async fn calculate_auto_adjustments(
     let exposure = if relative {
         0.0
     } else {
+        // Upstream v1.7.4: base_look also covers the "match camera" start look.
         let render = resolve_render_options_from_handle(&app_handle, loaded.is_raw);
-        effective_baseline_exposure(
+        base_look(
             adjustments.as_ref().unwrap_or(&serde_json::Value::Null),
+            loaded.is_raw,
             loaded.as_shot,
-            render.baseline,
+            render,
         )
+        .exposure
     };
     let face_median = detect_face_median_luma(&app_handle, &state, analysis_image).await;
     let results = perform_auto_analysis(analysis_image, exposure, face_median, profile.as_ref());

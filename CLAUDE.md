@@ -87,6 +87,12 @@ Rules:
 - File-name token `{sequence:START}` is the fork's meaning (start number; its digits
   set the padding; per rendered name in batch export), NOT upstream's `{sequence:N}`
   padding width — kept on purpose in the main-3bfbaa5e sync, video export included.
+- Upstream v1.7.4 moved the library onto a SQLite index (`catalog/`). The fork's
+  film-negative flag is the index column `images.negative` (pill `type:negative`);
+  `catalog/index/schema.rs SCHEMA_VERSION` is upstream's + 1000 — bump it with
+  upstream's. Speed edit (hold W) is off unless `speedEditEnabled`. Snapshots are
+  upstream's sidecar-level list; old `adjustments.snapshots` migrate on read.
+  See FORK_NOTES.md "v1.7.4 sync notes".
 - The `claudecode` assistant provider shells out to the `claude` CLI (absolute
   path in settings); prompts go via stdin — never argv (E2BIG with mask-laden
   adjustments).

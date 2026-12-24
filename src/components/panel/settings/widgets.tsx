@@ -122,7 +122,9 @@ export const KeybindRow = ({
   return (
     <div className="group/keybind-row flex justify-between items-center py-2 gap-4">
       <Text variant={TextVariants.label}>
-        <TooltipLabel tooltip={def.tooltip && t(def.tooltip)}>{t(def.description as any)}</TooltipLabel>
+        <TooltipLabel tooltip={def.tooltip && t(def.tooltip)}>
+          {t(def.description as any, def.descriptionValues ?? {})}
+        </TooltipLabel>
       </Text>
       <div className="flex items-center gap-3 shrink-0">
         {onStepChange && (

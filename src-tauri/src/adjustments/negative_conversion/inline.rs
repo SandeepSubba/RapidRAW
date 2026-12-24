@@ -61,7 +61,7 @@ pub fn is_enabled(adjustments: &Value) -> bool {
 }
 
 /// The fork's sidecar-owned conversion (`adjustments.negativeConversion.enabled`).
-fn fork_film_conversion_enabled(adjustments: &Value) -> bool {
+pub fn fork_film_conversion_enabled(adjustments: &Value) -> bool {
     adjustments["negativeConversion"]["enabled"]
         .as_bool()
         .unwrap_or(false)

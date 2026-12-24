@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useProcessStore } from '../../../store/useProcessStore';
-import { useThumbnails } from '../../../hooks/useThumbnails';
+import { requestThumbnails } from '../../../utils/thumbnails';
 
 interface LazyThumbProps {
   path: string;
@@ -15,7 +15,6 @@ interface LazyThumbProps {
  */
 export default function LazyThumb({ path, className, imgClassName }: LazyThumbProps) {
   const url = useProcessStore((s) => s.thumbnails[path]);
-  const { requestThumbnails } = useThumbnails();
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -32,7 +31,7 @@ export default function LazyThumb({ path, className, imgClassName }: LazyThumbPr
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [path, url, requestThumbnails]);
+  }, [path, url]);
 
   return (
     <div ref={ref} className={className}>

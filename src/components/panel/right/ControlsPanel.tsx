@@ -97,7 +97,7 @@ function AutoAdjustOptionsPopover({ onClose }: { onClose(): void }) {
       .then(setLearning)
       .catch(() => setLearning(null));
   }, []);
-  const learned = describeAutoLearning(learning, t);
+  const learned = describeAutoLearning(learning, t as unknown as (k: any, o?: any) => string);
   const resetLearning = async () => {
     try {
       await invoke(Invokes.ResetAutoProfile);
@@ -541,6 +541,7 @@ export default function Controls() {
                     handleLutSelect={handleLutSelect}
                     appSettings={appSettings}
                     asShotWhiteBalance={selectedImage.asShotWhiteBalance}
+                    hasCameraMatch={selectedImage.hasCameraMatch}
                     isWbPickerActive={isWbPickerActive}
                     toggleWbPicker={toggleWbPicker}
                     isPointPickerActive={isPointPickerActive}

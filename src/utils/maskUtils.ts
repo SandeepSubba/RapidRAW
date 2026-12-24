@@ -43,6 +43,32 @@ export const geometryAnchor = (adjustments: Partial<Adjustments>): Record<string
 
 export const geometryKey = (adjustments: Partial<Adjustments>) => JSON.stringify(geometryAnchor(adjustments));
 
+const BOX_KEYS = [
+  'startX',
+  'startY',
+  'endX',
+  'endY',
+  'boxSpaceWidth',
+  'boxSpaceHeight',
+  'rotation',
+  'flipHorizontal',
+  'flipVertical',
+  'orientationSteps',
+  'anchor',
+];
+
+export type SubjectBox = [number, number, number, number];
+
+export const boxInputs = (subMask: SubMask) => ({
+  type: subMask.type,
+  parameters: Object.fromEntries(
+    BOX_KEYS.filter((key) => subMask.parameters?.[key] !== undefined).map((key) => [key, subMask.parameters[key]]),
+  ),
+});
+
+export const boxKey = (parameters: Record<string, unknown> | undefined) =>
+  JSON.stringify(BOX_KEYS.map((key) => parameters?.[key] ?? null));
+
 const anchorContainers = <T extends { subMasks: Array<SubMask> }>(
   containers: Array<T> | undefined,
   anchor: () => Record<string, unknown>,
@@ -55,7 +81,9 @@ const anchorContainers = <T extends { subMasks: Array<SubMask> }>(
       ? {
           ...container,
           subMasks: container.subMasks.map((subMask) =>
-            subMask.parameters?.anchor ? subMask : { ...subMask, parameters: { ...subMask.parameters, anchor: anchor() } },
+            subMask.parameters?.anchor
+              ? subMask
+              : { ...subMask, parameters: { ...subMask.parameters, anchor: anchor() } },
           ),
         }
       : container,
@@ -194,6 +222,27 @@ export const createSubMask = (
     default:
       return { ...common, parameters: {} };
   }
+};
+
+export const BRUSH_MODES = [Mask.Brush, Mask.Flow, Mask.MatchBrush];
+
+type MatchBrushFrame = Pick<Adjustments, 'rotation' | 'flipHorizontal' | 'flipVertical' | 'orientationSteps'>;
+
+export const matchBrushFrame = (geometry: Partial<MatchBrushFrame>): MatchBrushFrame => ({
+  rotation: geometry.rotation || 0,
+  flipHorizontal: geometry.flipHorizontal || false,
+  flipVertical: geometry.flipVertical || false,
+  orientationSteps: geometry.orientationSteps || 0,
+});
+
+export const changeBrushMode = (subMask: SubMask, type: Mask, adjustments: Adjustments): Partial<SubMask> => {
+  const parameters = { ...createSubMask(type, { width: 0, height: 0 }).parameters, ...subMask.parameters };
+  if (type === Mask.Flow) {
+    parameters.lines = parameters.lines.map((line: { flow?: number }) => ({ ...line, flow: line.flow ?? 100 }));
+  }
+  if (type === Mask.MatchBrush) Object.assign(parameters, matchBrushFrame(parameters.anchor ?? adjustments));
+  const hasDefaultName = subMask.name === formatMaskTypeName(subMask.type);
+  return { type, parameters, ...(hasDefaultName && { name: formatMaskTypeName(type) }) };
 };
 
 const OFF_CANVAS = -10000;

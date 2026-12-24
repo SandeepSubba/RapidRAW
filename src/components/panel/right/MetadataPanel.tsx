@@ -1,27 +1,25 @@
-import { useState, useMemo, useEffect, useRef } from 'react';
-import { invoke } from '@tauri-apps/api/core';
-import { Camera, Check, ChevronDown, ChevronRight, Copy, Plus, Star, Tag, X, User } from 'lucide-react';
+import { useState, useMemo } from 'react';
+import { Camera, Check, ChevronDown, ChevronRight, Star, Tag, X, FileText } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'react-toastify';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
-import { Invokes } from '../../../types/invokes';
 import FlagToggles from '../library/FlagToggles';
-import { getImageFlag } from '../../../utils/imageFlags';
+import { findImage, getImageFlag } from '../../../utils/imageFlags';
 import { COLOR_LABELS, Color } from '../../../utils/adjustments';
 import Text from '../../ui/Text';
 import PanelHeader from '../../ui/PanelHeader';
 import { TextColors, TextVariants, TextWeights } from '../../../types/typography';
 import { IconAperture, IconShutter, IconIso, IconFocalLength, IconLens, IconCamera } from '../editor/ExifIcons';
 import { useLibraryStore } from '../../../store/useLibraryStore';
-import { useSettingsStore } from '../../../store/useSettingsStore';
 import { useProcessStore } from '../../../store/useProcessStore';
+import { toggleOpenSection, useSettingsStore } from '../../../store/useSettingsStore';
 import { isPhotoFile, useMetadataFile, useVideoFacts } from '../../../store/videoIntegration';
 import { useLibraryActions } from '../../../hooks/useLibraryActions';
-import { expandGroupedPaths } from '../../../utils/imageGrouping';
 import { formatFocalLength } from '../../../utils/exif';
 import { cameraDisplayName } from '../../../utils/developDefaults';
-import type { ParseKeys } from 'i18next';
+import KeywordEditor from './KeywordEditor';
+import IptcEditor from './IptcEditor';
 
 interface CameraSetting {
   format?(value: number): string | number;
@@ -49,9 +47,6 @@ interface MetaDataItemProps {
   label: string;
   value: any;
 }
-
-const USER_TAG_PREFIX = 'user:';
-const EMPTY_TAGS: string[] = [];
 
 function formatExifTag(str: string) {
   if (!str) return '';
@@ -139,123 +134,6 @@ function MetadataItem({ label, value }: MetaDataItemProps) {
   );
 }
 
-interface EditableMetadataItemProps {
-  label: string;
-  value: string;
-  /** The selected images disagree on this field: show "Mixed" until it is set for all. */
-  mixed?: boolean;
-  onSave: (val: string) => void;
-}
-
-function EditableMetadataItem({ label, value, mixed = false, onSave }: EditableMetadataItemProps) {
-  const { t } = useTranslation();
-  const [isEditing, setIsEditing] = useState(false);
-  const [localValue, setLocalValue] = useState(value || '');
-  // Enter / Escape end the edit before the input unmounts; the blur that follows
-  // must not save a second time (or save after an Escape).
-  const settledRef = useRef(false);
-
-  useEffect(() => {
-    setLocalValue(value || '');
-    setIsEditing(false);
-  }, [value, mixed]);
-
-  const startEditing = () => {
-    settledRef.current = false;
-    setLocalValue(value || '');
-    setIsEditing(true);
-  };
-
-  const handleSave = () => {
-    if (settledRef.current) return;
-    settledRef.current = true;
-    setIsEditing(false);
-    const trimmedLocal = localValue.trim();
-    const trimmedProp = (value || '').trim();
-    if (trimmedLocal !== trimmedProp) {
-      onSave(trimmedLocal);
-    }
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key !== 'Enter' && e.key !== 'Escape') return;
-    // Stop the key here: once the input closes, focus is back on the page and the
-    // global shortcuts would see this same press — Enter opens the image in the
-    // editor, Escape leaves the current view.
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.key === 'Enter') {
-      handleSave();
-    } else {
-      settledRef.current = true;
-      setLocalValue(value || '');
-      setIsEditing(false);
-    }
-  };
-
-  return (
-    <div className="flex justify-between items-center gap-4 py-1 px-2 rounded-md">
-      <Text
-        variant={TextVariants.small}
-        color={TextColors.secondary}
-        weight={TextWeights.medium}
-        className="shrink-0 truncate"
-      >
-        {label}
-      </Text>
-
-      <div className="w-[55%] shrink-0">
-        {isEditing ? (
-          <input
-            autoFocus
-            type="text"
-            value={localValue}
-            placeholder={mixed ? t('editor.metadata.author.mixed') : ''}
-            onChange={(e) => setLocalValue(e.target.value)}
-            onBlur={handleSave}
-            onKeyDown={handleKeyDown}
-            // Explicit text, caret and fill colours: native text fields otherwise
-            // take the OS light-mode defaults (black text) on some WebViews.
-            className="bg-bg-primary border border-accent rounded-sm px-2 py-0.5 text-xs text-text-primary caret-text-primary [-webkit-text-fill-color:currentColor] placeholder:text-text-tertiary text-right outline-hidden w-full shadow-sm focus:ring-1 focus:ring-accent/30"
-          />
-        ) : (
-          <div
-            onClick={startEditing}
-            className={clsx(
-              'text-xs px-2 py-0.5 min-h-[24px] flex items-center justify-end rounded-sm cursor-text border transition-colors text-right truncate w-full bg-bg-primary border-border-color hover:border-text-tertiary/60',
-              value ? 'text-text-primary' : 'italic text-text-tertiary',
-            )}
-            data-tooltip={
-              mixed
-                ? t('editor.metadata.author.mixedTooltip')
-                : value
-                  ? t('editor.metadata.clickToEdit')
-                  : t('editor.metadata.emptyClickToAdd')
-            }
-          >
-            {mixed ? t('editor.metadata.author.mixed') : value || t('editor.metadata.author.add')}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/** An EXIF text value as the panel shows it: no wrapping quotes, camera "default" as empty. */
-const cleanExifText = (raw: unknown) => {
-  const clean = String(raw ?? '')
-    .replace(/^"|"$/g, '')
-    .trim();
-  return clean.toLowerCase() === 'default' ? '' : clean;
-};
-
-const EDITABLE_FIELDS = [
-  { key: 'ImageDescription', label: 'title' },
-  { key: 'Artist', label: 'author' },
-  { key: 'Copyright', label: 'copyright' },
-  { key: 'UserComment', label: 'comments' },
-] as const;
-
 const KEY_CAMERA_SETTINGS_MAP: CameraSettings = {
   FNumber: {
     format: (value: number) => {
@@ -290,27 +168,27 @@ const KEY_CAMERA_SETTINGS_MAP: CameraSettings = {
   },
 };
 
+const DESCRIPTION_SECTION = 'metadata-description';
+const ORGANIZATION_SECTION = 'metadata-organization';
+
 export default function MetadataPanel() {
   const { t } = useTranslation();
-  const [isOrganizationExpanded, setIsOrganizationExpanded] = useState(false);
-  const [isAuthorExpanded, setIsAuthorExpanded] = useState(false);
-  const [tagInputValue, setTagInputValue] = useState('');
-  const [isTagInputFocused, setIsTagInputFocused] = useState(false);
+  const openSections = useSettingsStore((s) => s.appSettings?.openTreeSections);
+  const isOrganizationExpanded = !!openSections?.includes(ORGANIZATION_SECTION);
+  const isDescriptionExpanded = !!openSections?.includes(DESCRIPTION_SECTION);
   const { file: selectedImage, editable } = useMetadataFile();
   const multiSelectedPaths = useLibraryStore((s) => s.multiSelectedPaths);
   const imageRatings = useLibraryStore((s) => s.imageRatings);
-  const appSettings = useSettingsStore((s) => s.appSettings);
   const liveThumbnailUrl = useProcessStore((s) => (selectedImage ? s.thumbnails[selectedImage.path] : undefined));
 
-  const { handleRate, handleToggleFlag, handleSetColorLabel, handleTagsChanged, handleUpdateExif } =
-    useLibraryActions();
+  const { handleRate, handleToggleFlag, handleSetColorLabel } = useLibraryActions();
 
   const rating = selectedImage ? imageRatings[selectedImage.path] || 0 : 0;
   const flag = useLibraryStore((state) => getImageFlag(state.imageList, selectedImage?.path));
-  const tags = useLibraryStore((state) => {
-    if (!selectedImage) return EMPTY_TAGS;
-    return state.imageList.find((img) => img.path === selectedImage.path)?.tags ?? EMPTY_TAGS;
-  });
+  const selectedFile = useLibraryStore((state) =>
+    selectedImage ? findImage(state.imageList, selectedImage.path) : undefined,
+  );
+  const currentColor = selectedFile?.label ?? null;
 
   const targetPaths = !editable
     ? []
@@ -319,70 +197,6 @@ export default function MetadataPanel() {
       : selectedImage
         ? [selectedImage.path]
         : [];
-  const getPathsToUpdate = () => {
-    const { imageList } = useLibraryStore.getState();
-    const groupingMode = useSettingsStore.getState().appSettings?.grouping ?? 'off';
-    return expandGroupedPaths(imageList, targetPaths, groupingMode);
-  };
-  const isBatch = targetPaths.length > 1;
-
-  // Creator fields across the whole selection: one value when every selected image
-  // agrees, otherwise "mixed". Images whose metadata the library hasn't loaded yet are
-  // fetched, so a mixed selection is never shown as agreeing.
-  const imageList = useLibraryStore((s) => s.imageList);
-  const exifByPath = useMemo(() => {
-    const map = new Map<string, Record<string, string> | null>();
-    imageList.forEach((img) => map.set(img.path, img.exif));
-    return map;
-  }, [imageList]);
-  const missingExifKey = isBatch ? targetPaths.filter((p) => !exifByPath.get(p)).join('\n') : '';
-  useEffect(() => {
-    if (!missingExifKey || !isAuthorExpanded) return;
-    const missing = missingExifKey.split('\n');
-    invoke<Record<string, Record<string, string>>>(Invokes.ReadExifForPaths, { paths: missing })
-      .then((fetched) => {
-        useLibraryStore.getState().setLibrary((state: any) => ({
-          imageList: state.imageList.map((img: any) => (fetched[img.path] ? { ...img, exif: fetched[img.path] } : img)),
-        }));
-      })
-      .catch((e) => console.error('Failed to read metadata for the selection:', e));
-  }, [missingExifKey, isAuthorExpanded]);
-
-  const creatorFields = useMemo(
-    () =>
-      EDITABLE_FIELDS.map((field) => {
-        const own = cleanExifText(selectedImage?.exif?.[field.key]);
-        if (!isBatch) return { ...field, value: own, mixed: false };
-        const values = new Set(
-          targetPaths.map((p) => (p === selectedImage?.path ? own : cleanExifText(exifByPath.get(p)?.[field.key]))),
-        );
-        return values.size === 1
-          ? { ...field, value: [...values][0], mixed: false }
-          : { ...field, value: '', mixed: true };
-      }),
-    [selectedImage?.path, selectedImage?.exif, isBatch, targetPaths, exifByPath],
-  );
-
-  // Copy the shown image's creator details to every selected image. Only the fields it
-  // has are copied — an empty field on the source must not wipe the others' values.
-  const sourceName = (selectedImage?.path || '').split('?vc=')[0].split(/[\\/]/).pop() || '';
-  const syncUpdates = useMemo(() => {
-    const updates: Record<string, string> = {};
-    EDITABLE_FIELDS.forEach((field) => {
-      const value = cleanExifText(selectedImage?.exif?.[field.key]);
-      if (value) updates[field.key] = value;
-    });
-    return updates;
-  }, [selectedImage?.exif]);
-  const handleSyncMetadata = async () => {
-    if (!selectedImage || !isBatch || Object.keys(syncUpdates).length === 0) return;
-    const paths = getPathsToUpdate();
-    await handleUpdateExif(paths, syncUpdates);
-    const fields = EDITABLE_FIELDS.filter((f) => syncUpdates[f.key])
-      .map((f) => t(`editor.metadata.fields.${f.label}` as any) as string)
-      .join(', ');
-    toast.success(t('editor.metadata.author.syncedFields', { fields, count: paths.length }));
-  };
 
   const { cameraGridSettings, lensSetting, bodySetting, gpsData, otherExifEntries } = useMemo(() => {
     const exif = selectedImage?.exif || {};
@@ -390,8 +204,13 @@ export default function MetadataPanel() {
     const cameraGridKeys = ['ExposureTime', 'FNumber', 'PhotographicSensitivity', 'FocalLengthIn35mmFilm'];
     const cameraGridSettings = cameraGridKeys.map((key) => {
       // ISO is tag 34855 — EXIF 2.2 exposes it as ISOSpeedRatings, 2.3 as
-      // PhotographicSensitivity; film scans write ISOSpeedRatings. Read either.
-      const value = key === 'PhotographicSensitivity' ? (exif[key] ?? exif.ISOSpeedRatings ?? exif.ISO) : exif[key];
+      // PhotographicSensitivity; film scans write ISOSpeedRatings. Read either (fork).
+      const value =
+        key === 'PhotographicSensitivity'
+          ? (exif[key] ?? exif.ISOSpeedRatings ?? exif.ISO)
+          : key === 'FocalLengthIn35mmFilm'
+            ? exif[key] || exif.FocalLength
+            : exif[key];
       const hasValue = value !== undefined && value !== null && value !== '';
 
       const translatedLabel =
@@ -458,27 +277,13 @@ export default function MetadataPanel() {
       }
     }
 
-    const handledKeys = [...cameraGridKeys, 'LensModel', 'Make', 'Model', ...EDITABLE_FIELDS.map((f) => f.key)];
+    const handledKeys = [...cameraGridKeys, 'LensModel', 'Make', 'Model'];
     const otherExifEntries = Object.entries(exif)
       .filter(([key]) => !handledKeys.includes(key))
       .sort(([keyA], [keyB]) => keyA.localeCompare(keyB));
 
     return { cameraGridSettings, lensSetting, bodySetting, gpsData, otherExifEntries };
   }, [selectedImage?.exif, t]);
-
-  const currentColor = useMemo(() => {
-    return tags.find((tag: string) => tag.startsWith('color:'))?.substring(6) || null;
-  }, [tags]);
-
-  const currentTags = useMemo(() => {
-    return tags
-      .filter((t) => !t.startsWith('color:'))
-      .map((t) => ({
-        tag: t.startsWith(USER_TAG_PREFIX) ? t.substring(USER_TAG_PREFIX.length) : t,
-        isUser: t.startsWith(USER_TAG_PREFIX),
-      }))
-      .sort((a, b) => a.tag.localeCompare(b.tag));
-  }, [tags]);
 
   const hasGps = gpsData.lat !== null && gpsData.lon !== null;
   const videoFacts = useVideoFacts(selectedImage?.path ?? null);
@@ -495,44 +300,6 @@ export default function MetadataPanel() {
     selectedImage?.width && selectedImage?.height
       ? ((selectedImage.width * selectedImage.height) / 1000000).toFixed(1)
       : null;
-
-  const handleAddTag = async (tagToAdd: string) => {
-    const newTagValue = tagToAdd.trim().toLowerCase();
-    if (newTagValue && !currentTags.some((t) => t.tag === newTagValue)) {
-      try {
-        const prefixedTag = `${USER_TAG_PREFIX}${newTagValue}`;
-        const pathsToUpdate = getPathsToUpdate();
-        await invoke(Invokes.AddTagForPaths, { paths: pathsToUpdate, tag: prefixedTag });
-
-        const newTags = [...currentTags, { tag: newTagValue, isUser: true }];
-        handleTagsChanged(targetPaths, newTags);
-        setTagInputValue('');
-      } catch (err) {
-        console.error(`Failed to add tag: ${err}`);
-      }
-    }
-  };
-
-  const handleRemoveTag = async (tagToRemove: { tag: string; isUser: boolean }) => {
-    try {
-      const prefixedTag = tagToRemove.isUser ? `${USER_TAG_PREFIX}${tagToRemove.tag}` : tagToRemove.tag;
-      const pathsToUpdate = getPathsToUpdate();
-      await invoke(Invokes.RemoveTagForPaths, { paths: pathsToUpdate, tag: prefixedTag });
-
-      const newTags = currentTags.filter((t) => t.tag !== tagToRemove.tag);
-      handleTagsChanged(targetPaths, newTags);
-    } catch (err) {
-      console.error(`Failed to remove tag: ${err}`);
-    }
-  };
-
-  const handleTagInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      handleAddTag(tagInputValue);
-    }
-    e.stopPropagation();
-  };
 
   const LensIcon = CAMERA_ICONS['LensModel'];
   const CameraIcon = CAMERA_ICONS['Model'];
@@ -688,28 +455,29 @@ export default function MetadataPanel() {
               <>
                 <div>
                   <Text variant={TextVariants.heading} className="mb-3">
-                    {t('editor.metadata.author.title')}
+                    {t('metadata.iptc.title')}
                   </Text>
                   <div className="bg-surface rounded-xl overflow-hidden">
                     <button
-                      onClick={() => setIsAuthorExpanded(!isAuthorExpanded)}
+                      onClick={() => toggleOpenSection(DESCRIPTION_SECTION)}
                       className="w-full flex items-center justify-between p-3 hover:bg-card-active transition-colors"
                     >
                       <Text
                         as="span"
                         variant={TextVariants.label}
                         color={TextColors.primary}
-                        className="flex items-center gap-2"
+                        className="flex items-center gap-2 min-w-0"
                       >
-                        <User size={16} /> {t('editor.metadata.author.creatorDetails')}
+                        <FileText size={16} className="shrink-0" />
+                        <span className="truncate">{t('metadata.iptc.details')}</span>
                       </Text>
                       <Text color={TextColors.secondary}>
-                        {isAuthorExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                        {isDescriptionExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                       </Text>
                     </button>
 
                     <AnimatePresence initial={false}>
-                      {isAuthorExpanded && (
+                      {isDescriptionExpanded && (
                         <motion.div
                           initial={{ height: 0, opacity: 0 }}
                           animate={{ height: 'auto', opacity: 1 }}
@@ -717,40 +485,8 @@ export default function MetadataPanel() {
                           transition={{ duration: 0.25, ease: [0.4, 0, 0.2, 1] }}
                           className="overflow-hidden"
                         >
-                          <div className="px-2 pb-3 pt-2 border-t border-surface/50 flex flex-col gap-0.5">
-                            {creatorFields.map((field) => (
-                              <EditableMetadataItem
-                                key={field.key}
-                                label={t(`editor.metadata.fields.${field.label}` as ParseKeys)}
-                                value={field.value}
-                                mixed={field.mixed}
-                                onSave={(newVal) => {
-                                  handleUpdateExif(getPathsToUpdate(), { [field.key]: newVal });
-                                }}
-                              />
-                            ))}
-                            {isBatch && (
-                              <div className="mt-2 pt-2 border-t border-surface/50 flex flex-col gap-2">
-                                <Text variant={TextVariants.small} color={TextColors.secondary}>
-                                  {t('editor.metadata.author.batchHint', { count: targetPaths.length })}
-                                </Text>
-                                <button
-                                  onClick={handleSyncMetadata}
-                                  disabled={Object.keys(syncUpdates).length === 0}
-                                  data-tooltip={
-                                    Object.keys(syncUpdates).length === 0
-                                      ? t('editor.metadata.author.syncNothing', { file: sourceName })
-                                      : t('editor.metadata.author.syncFromTooltip', { file: sourceName })
-                                  }
-                                  className="flex items-center justify-center gap-2 px-2 py-1.5 bg-bg-primary hover:bg-card-active border border-border-color hover:border-text-tertiary/60 rounded-md transition-colors text-xs text-text-primary disabled:opacity-40 disabled:hover:bg-bg-primary min-w-0"
-                                >
-                                  <Copy size={14} className="shrink-0" />
-                                  <span className="truncate">
-                                    {t('editor.metadata.author.syncFrom', { file: sourceName, count: targetPaths.length })}
-                                  </span>
-                                </button>
-                              </div>
-                            )}
+                          <div className="px-2 pb-3 pt-2 border-t border-surface/50">
+                            <IptcEditor targetPaths={targetPaths} />
                           </div>
                         </motion.div>
                       )}
@@ -764,7 +500,7 @@ export default function MetadataPanel() {
                   </Text>
                   <div className="bg-surface rounded-xl overflow-hidden">
                     <button
-                      onClick={() => setIsOrganizationExpanded(!isOrganizationExpanded)}
+                      onClick={() => toggleOpenSection(ORGANIZATION_SECTION)}
                       className="w-full flex items-center justify-between p-3 hover:bg-card-active transition-colors"
                     >
                       <Text
@@ -868,85 +604,7 @@ export default function MetadataPanel() {
                                 ))}
                               </div>
                             </div>
-                            <div>
-                              <Text
-                                variant={TextVariants.small}
-                                color={TextColors.primary}
-                                weight={TextWeights.semibold}
-                                className="uppercase tracking-wider mb-2 block"
-                              >
-                                {t('editor.metadata.organization.tags')}
-                              </Text>
-                              <div className="flex flex-wrap gap-1 mb-2">
-                                <AnimatePresence>
-                                  {currentTags.length > 0 ? (
-                                    currentTags.map((tagItem) => (
-                                      <motion.div
-                                        key={tagItem.tag}
-                                        layout
-                                        initial={{ opacity: 0, scale: 0.8 }}
-                                        animate={{ opacity: 1, scale: 1 }}
-                                        exit={{ opacity: 0, scale: 0.8 }}
-                                        className="flex items-center gap-1 bg-bg-primary px-2 py-1 rounded-md group cursor-pointer border border-surface hover:border-text-tertiary/50 transition-colors"
-                                        onClick={() => handleRemoveTag(tagItem)}
-                                      >
-                                        <Text
-                                          as="span"
-                                          variant={TextVariants.small}
-                                          color={TextColors.primary}
-                                          weight={TextWeights.medium}
-                                        >
-                                          {tagItem.tag}
-                                        </Text>
-                                        <X size={10} className="opacity-50 group-hover:opacity-100" />
-                                      </motion.div>
-                                    ))
-                                  ) : (
-                                    <Text variant={TextVariants.small} className="italic text-text-secondary">
-                                      {t('editor.metadata.organization.noTags')}
-                                    </Text>
-                                  )}
-                                </AnimatePresence>
-                              </div>
-
-                              <div
-                                className={clsx(
-                                  'flex items-center bg-bg-primary border rounded-md px-2 py-1.5 transition-colors',
-                                  isTagInputFocused ? 'border-accent' : 'border-surface',
-                                )}
-                              >
-                                <input
-                                  type="text"
-                                  value={tagInputValue}
-                                  onChange={(e) => setTagInputValue(e.target.value)}
-                                  onKeyDown={handleTagInputKeyDown}
-                                  onFocus={() => setIsTagInputFocused(true)}
-                                  onBlur={() => setIsTagInputFocused(false)}
-                                  placeholder={t('editor.metadata.organization.addTagPlaceholder')}
-                                  className="bg-transparent border-none outline-hidden text-xs w-full text-text-primary placeholder-text-tertiary"
-                                />
-                                <button
-                                  onClick={() => handleAddTag(tagInputValue)}
-                                  disabled={!tagInputValue.trim()}
-                                  className="text-text-secondary hover:text-accent disabled:opacity-30 transition-colors"
-                                >
-                                  <Plus size={14} />
-                                </button>
-                              </div>
-                              {appSettings?.taggingShortcuts && appSettings.taggingShortcuts.length > 0 && (
-                                <div className="mt-2 flex flex-wrap gap-1">
-                                  {appSettings.taggingShortcuts.map((shortcut) => (
-                                    <button
-                                      key={shortcut}
-                                      onClick={() => handleAddTag(shortcut)}
-                                      className="text-xs font-medium bg-bg-secondary hover:bg-card-active text-text-secondary px-1.5 py-0.5 rounded-sm border border-transparent hover:border-border-color transition-all"
-                                    >
-                                      {shortcut}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
+                            <KeywordEditor targetPaths={targetPaths} />
                           </div>
                         </motion.div>
                       )}
