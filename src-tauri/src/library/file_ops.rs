@@ -1310,32 +1310,35 @@ pub fn generate_filename_from_template(
     result = result.replace("{mm}", &local_date.format("%M").to_string());
     result = result.replace("{ss}", &local_date.format("%S").to_string());
 
-    // Metadata tokens, named to match the Metadata panel's editable fields
-    // (Title / Author / Copyright / Comments). Read lazily (only when used) from
-    // the image's cached EXIF in the .rrdata sidecar, so unrelated callers pay no
-    // I/O cost.
+    // Metadata tokens, named after the Metadata panel's fields (Title / Author /
+    // Copyright / Comments). Read lazily (only when used). Since upstream v1.7.4 the
+    // panel's IPTC editor stores them in the sidecar's metadata (title, creator,
+    // copyright, caption) rather than its cached EXIF, so those come first; the EXIF
+    // keys stay as the fallback for values written by the old editor or the camera.
     if result.contains("{title}")
         || result.contains("{author}")
         || result.contains("{copyright}")
         || result.contains("{comments}")
     {
-        let exif = original_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(|n| original_path.with_file_name(format!("{}.rrdata", n)))
-            .map(|sidecar| crate::metadata::sidecar::load_sidecar(&sidecar).exif)
-            .unwrap_or_default()
-            .unwrap_or_default();
-        let lookup = |keys: &[&str]| -> String {
-            keys.iter()
-                .find_map(|k| exif.get(*k))
-                .map(|v| sanitize_filename_component(v))
+        let sidecar = crate::metadata::sidecar::get_primary_sidecar_path(original_path);
+        let metadata = crate::metadata::xmp::load_shown(original_path, &sidecar, false);
+        let meta = &metadata.meta;
+        let exif = metadata.exif.unwrap_or_default();
+        let lookup = |own: &str, keys: &[&str]| -> String {
+            Some(own)
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| keys.iter().find_map(|k| exif.get(*k).map(String::as_str)))
+                .map(sanitize_filename_component)
                 .unwrap_or_default()
         };
-        result = result.replace("{title}", &lookup(&["ImageDescription", "XPTitle"]));
-        result = result.replace("{author}", &lookup(&["Artist"]));
-        result = result.replace("{copyright}", &lookup(&["Copyright"]));
-        result = result.replace("{comments}", &lookup(&["UserComment", "XPComment"]));
+        let title = lookup(&meta.title, &["ImageDescription", "XPTitle"]);
+        let author = lookup(&meta.creator, &["Artist"]);
+        let copyright = lookup(&meta.copyright, &["Copyright"]);
+        let comments = lookup(&meta.caption, &["UserComment", "XPComment"]);
+        result = result.replace("{title}", &title);
+        result = result.replace("{author}", &author);
+        result = result.replace("{copyright}", &copyright);
+        result = result.replace("{comments}", &comments);
     }
 
     result
@@ -1651,5 +1654,52 @@ mod sequence_token_tests {
         assert_eq!(parse_sequence_start_token("{sequence:}"), None);
         assert_eq!(parse_sequence_start_token("{sequence:2x}"), None);
         assert_eq!(parse_sequence_start_token("plain name"), None);
+    }
+}
+
+#[cfg(test)]
+mod metadata_token_tests {
+    use super::*;
+
+    fn photo(tag: &str) -> (PathBuf, PathBuf) {
+        let d = std::env::temp_dir().join(format!("rr-mt-{}-{}", tag, std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let path = d.join("IMG_0001.jpg");
+        fs::write(&path, b"not really a jpeg").unwrap();
+        (d, path)
+    }
+
+    /// The Metadata panel's editor (upstream v1.7.4) stores the title in the sidecar's
+    /// metadata, not its cached EXIF; `{title}` has to read it from there.
+    #[test]
+    fn title_token_reads_the_metadata_panel_fields() {
+        let (dir, path) = photo("meta");
+        let sidecar = crate::metadata::sidecar::get_primary_sidecar_path(&path);
+        crate::metadata::sidecar::update_sidecar(&sidecar, &path, |m| {
+            m.meta.title = "Blue Shirt".to_string();
+            m.meta.creator = "Sandeep".to_string();
+            m.meta.caption = "front view".to_string();
+        })
+        .unwrap();
+        let name = generate_filename_from_template("{title}_{author}_{comments}", &path, 1, 1, &Utc::now());
+        assert_eq!(name, "Blue Shirt_Sandeep_front view");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Values written by the old EXIF-field editor (or the camera) still fill the token.
+    #[test]
+    fn title_token_falls_back_to_the_cached_exif() {
+        let (dir, path) = photo("exif");
+        let sidecar = crate::metadata::sidecar::get_primary_sidecar_path(&path);
+        crate::metadata::sidecar::update_sidecar(&sidecar, &path, |m| {
+            m.exif
+                .get_or_insert_default()
+                .insert("ImageDescription".to_string(), "Old Title".to_string());
+        })
+        .unwrap();
+        let name = generate_filename_from_template("{title}", &path, 1, 1, &Utc::now());
+        assert_eq!(name, "Old Title");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

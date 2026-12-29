@@ -322,7 +322,8 @@ and dated.
   rating and label), TIFF as an XMP IFD entry (fork), AVIF/JXL as a `.xmp`
   sidecar next to the export.
 - **Export naming** — filename templates gain metadata tokens (`{title}`,
-  `{author}`, `{copyright}`, `{comments}`) that mirror the Metadata panel, and the
+  `{author}`, `{copyright}`, `{comments}`) that mirror the Metadata panel (its
+  Title / Creator / Copyright / Caption fields, falling back to the file's EXIF), and the
   File Naming UI is available for **single-image** export (not just batch).
 - **`{sequence:START}`** — sequence numbering with a chosen start and padding
   (`{sequence:002}` → `002, 003, …`), counted **per rendered name**: with
