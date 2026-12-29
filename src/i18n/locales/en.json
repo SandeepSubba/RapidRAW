@@ -162,6 +162,7 @@
       "dehaze": "Dehaze",
       "enhance": "Enhance",
       "luminance": "Luminance",
+      "moire": "Moiré",
       "negativeBlue": "Blue",
       "negativeContrast": "Print Grade",
       "negativeConversion": "Negative Conversion",

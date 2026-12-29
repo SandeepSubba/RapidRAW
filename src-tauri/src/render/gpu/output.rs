@@ -417,6 +417,8 @@ fn render_dynamic_image(
             .map(|input| input.view)
     })?;
     let source_entry = denoised.as_deref().unwrap_or(cache);
+    let moire = processor.moire_reduced(source_entry, &request, &mask_view)?;
+    let source_entry = moire.as_deref().unwrap_or(source_entry);
     let motion = processor.motion_blurred(source_entry, &request, &mask_view)?;
     let (input, mask_view) = match &motion {
         Some(blurred) => (

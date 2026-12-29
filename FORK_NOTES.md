@@ -95,6 +95,19 @@ Rotated SuperCCD-style frames (`fuji_rotation_width`) keep rawler's path.
 Measured on an X-T5 jacket shot: colour blotching 4.93 -> 2.30 (Fuji's own JPEG
 2.37); ~19x less false colour than rawler's on an off-angle test texture.
 
+### 5. Moiré (false colour) reduction  (`feat(detail):` commit)
+Detail → Noise Reduction → **Moiré** (`moireReduction`, 0..100, masks -100..100;
+gated by the `noiseReduction` tool). Fine fabric weaves on sensors without an AA
+filter (X-T5 X-Trans especially) demosaic into purple/green blotches tens of pixels
+wide; upstream's GPU Markesteijn and LibRaw both produce them and colour NR treats
+them as signal. `effects/moire.rs` + `shaders/moire.wgsl` run after denoise
+(render/gpu/output.rs): area-downsample, wide cross-bilateral chroma smoothing
+(log-luma + chroma range weights, 40 full-res px radius scaled by `input.scale` so
+preview and export match), joint-bilateral upsample, luminance kept exactly. The
+Rust-only `moire` fields sit in shader.wgsl's `_pad_end2` (GlobalAdjustments) and
+`_pad_end4` (MaskAdjustments) slots, like `pixelate` — if upstream uses those pads,
+move them. Brush a mask over the garment and raise its Moiré for selective use.
+
 ## Updating when upstream releases a new version
 
 The branch now carries hundreds of commits including merge commits, so upstream

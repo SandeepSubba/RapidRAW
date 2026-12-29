@@ -81,10 +81,11 @@ pub enum Group {
     Live,
     Denoise,
     Viewpoint,
+    Moire,
 }
 
 impl Group {
-    const ALL: [Group; 14] = [
+    const ALL: [Group; 15] = [
         Group::Common,
         Group::Transform,
         Group::Relight,
@@ -99,6 +100,7 @@ impl Group {
         Group::Live,
         Group::Denoise,
         Group::Viewpoint,
+        Group::Moire,
     ];
 
     fn source(self) -> (&'static str, &'static [&'static str]) {
@@ -150,6 +152,10 @@ impl Group {
                 ],
             ),
             Group::Pixelate => (include_str!("../../shaders/pixelate.wgsl"), &["px_apply"]),
+            Group::Moire => (
+                include_str!("../../shaders/moire.wgsl"),
+                &["mo_smooth", "mo_apply"],
+            ),
             Group::Video => (
                 concat!(
                     include_str!("../../shaders/video.wgsl"),

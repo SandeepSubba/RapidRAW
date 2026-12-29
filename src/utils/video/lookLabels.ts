@@ -63,6 +63,7 @@ const LABELS: Record<string, Array<ParseKeys>> = {
   sharpnessThreshold: ['adjustments.details.sharpening', 'adjustments.details.threshold'],
   lumaNoiseReduction: ['adjustments.details.noiseReduction', 'adjustments.details.luminance'],
   colorNoiseReduction: ['adjustments.details.noiseReduction', 'adjustments.details.color'],
+  moireReduction: ['adjustments.details.noiseReduction', 'adjustments.details.moire'],
   aiDenoiseAmount: ['adjustments.details.aiDenoise'],
   aiDenoiseDetail: ['adjustments.details.aiDenoise', 'adjustments.details.aiDenoiseDetail'],
   aiUpscaleDetail: ['adjustments.details.aiUpscale', 'adjustments.details.aiUpscaleDetail'],

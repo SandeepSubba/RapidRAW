@@ -218,6 +218,16 @@ function DetailsPanel({
             value={adjustments.colorNoiseReduction}
             onDragStateChange={onDragStateChange}
           />
+          <Slider
+            resetKey="moireReduction"
+            label={t('adjustments.details.moire')}
+            max={100}
+            min={isForMask ? -100 : 0}
+            onChange={(e: any) => handleAdjustmentChange(DetailsAdjustment.MoireReduction, e.target.value)}
+            step={1}
+            value={adjustments.moireReduction ?? 0}
+            onDragStateChange={onDragStateChange}
+          />
           {!isForMask && !isVideo && (
             <div className="mt-2">
               <SpatialEffect

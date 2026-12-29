@@ -18,6 +18,7 @@ const KEY_NAMES: Record<string, string> = {
   centréY: 'Centré Center',
   lumaNoiseReduction: 'Luma Noise Reduction',
   colorNoiseReduction: 'Color Noise Reduction',
+  moireReduction: 'Moiré Reduction',
   lensMaker: 'Lens Maker',
   lensModel: 'Lens Model',
   lensDistortionAmount: 'Lens Distortion',

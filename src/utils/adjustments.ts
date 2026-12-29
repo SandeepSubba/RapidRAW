@@ -123,6 +123,7 @@ export enum DetailsAdjustment {
   CentréY = 'centréY',
   ColorNoiseReduction = 'colorNoiseReduction',
   LumaNoiseReduction = 'lumaNoiseReduction',
+  MoireReduction = 'moireReduction',
   NegativeBlueWeight = 'negativeBlueWeight',
   NegativeContrast = 'negativeContrast',
   NegativeConversionEnabled = 'negativeConversionEnabled',
@@ -375,6 +376,7 @@ export interface Adjustments {
   colorCalibration: ColorCalibration;
   colorGrading: ColorGradingProps;
   colorNoiseReduction: number;
+  moireReduction: number;
   contrast: number;
   curves: Curves;
   pointCurves?: Curves;
@@ -605,6 +607,7 @@ export interface MaskAdjustments {
   skinSmoothingScale: number;
   colorGrading: ColorGradingProps;
   colorNoiseReduction: number;
+  moireReduction: number;
   contrast: number;
   curves: Curves;
   pointCurves?: Curves;
@@ -727,6 +730,7 @@ export const INITIAL_MASK_ADJUSTMENTS: MaskAdjustments = {
   skinSmoothingScale: 0,
   colorGrading: { ...INITIAL_COLOR_GRADING },
   colorNoiseReduction: 0,
+  moireReduction: 0,
   contrast: 0,
   curves: getDefaultCurves(),
   pointCurves: getDefaultCurves(),
@@ -1056,7 +1060,11 @@ export const ADJUSTMENT_GROUPS: Record<string, AdjustmentGroup[]> = {
     },
     {
       label: 'modals.copyPaste.groups.noiseReduction',
-      keys: [DetailsAdjustment.LumaNoiseReduction, DetailsAdjustment.ColorNoiseReduction],
+      keys: [
+        DetailsAdjustment.LumaNoiseReduction,
+        DetailsAdjustment.ColorNoiseReduction,
+        DetailsAdjustment.MoireReduction,
+      ],
     },
     {
       label: 'modals.copyPaste.groups.aiDenoise',
@@ -1328,6 +1336,7 @@ export const ADJUSTMENT_SECTIONS: Sections = {
     DetailsAdjustment.SharpnessThreshold,
     DetailsAdjustment.LumaNoiseReduction,
     DetailsAdjustment.ColorNoiseReduction,
+    DetailsAdjustment.MoireReduction,
     DetailsAdjustment.AiDenoiseEnabled,
     DetailsAdjustment.AiDenoiseMethod,
     DetailsAdjustment.AiDenoiseAmount,

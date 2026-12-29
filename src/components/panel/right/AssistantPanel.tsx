@@ -98,6 +98,7 @@ const ADJUSTMENT_RANGES: Record<string, [number, number]> = {
   centré: [-100, 100],
   lumaNoiseReduction: [0, 100],
   colorNoiseReduction: [0, 100],
+  moireReduction: [0, 100],
   chromaticAberrationRedCyan: [-100, 100],
   chromaticAberrationBlueYellow: [-100, 100],
   skinSmoothing: [0, 100],

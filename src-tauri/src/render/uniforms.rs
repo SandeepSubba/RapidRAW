@@ -223,7 +223,9 @@ pub struct GlobalAdjustments {
     pub green_curve_count: u32,
     pub blue_curve_count: u32,
     pub pixelate: f32,
-    _pad_end2: f32,
+    // Rust-only (read by the moiré pass, effects/moire.rs); occupies shader.wgsl's
+    // `_pad_end2` slot.
+    pub moire: f32,
     _pad_end3: f32,
     _pad_end4: f32,
 
@@ -288,7 +290,9 @@ pub struct MaskAdjustments {
     pub red_curve_count: u32,
     pub green_curve_count: u32,
     pub blue_curve_count: u32,
-    _pad_end4: f32,
+    // Rust-only (read by the moiré pass, effects/moire.rs); occupies shader.wgsl's
+    // `_pad_end4` slot in MaskAdjustments.
+    pub moire: f32,
     _pad_end5: f32,
     _pad_end6: f32,
     _pad_end7: f32,
@@ -946,7 +950,7 @@ fn get_global_adjustments_from_json(
         green_curve_count: green_points.len() as u32,
         blue_curve_count: blue_points.len() as u32,
         pixelate: get_val("pixelate", "pixelateAmount", 1.0, None),
-        _pad_end2: 0.0,
+        moire: get_val("noiseReduction", "moireReduction", 100.0, None),
         _pad_end3: 0.0,
         _pad_end4: 0.0,
 
@@ -1127,7 +1131,7 @@ fn get_mask_adjustments_from_json(
         red_curve_count: red_points.len() as u32,
         green_curve_count: green_points.len() as u32,
         blue_curve_count: blue_points.len() as u32,
-        _pad_end4: 0.0,
+        moire: get_val("noiseReduction", "moireReduction", 100.0),
         _pad_end5: 0.0,
         _pad_end6: 0.0,
         _pad_end7: 0.0,

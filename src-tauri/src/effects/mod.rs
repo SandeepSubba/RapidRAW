@@ -4,6 +4,7 @@ pub mod lens_blur;
 pub mod light;
 pub mod maps;
 pub mod motion_blur;
+pub mod moire;
 pub mod pixelate;
 pub mod relight;
 pub mod viewpoint;

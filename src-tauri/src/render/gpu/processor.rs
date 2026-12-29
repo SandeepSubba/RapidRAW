@@ -275,6 +275,7 @@ pub struct GpuProcessor {
     motion_cache: std::sync::Mutex<Vec<(u64, Arc<MotionBlurred>)>>,
     pixelate_cache: std::sync::Mutex<Vec<(u64, Arc<GpuImageEntry>)>>,
     denoise_cache: std::sync::Mutex<Vec<(u64, Arc<GpuImageEntry>)>>,
+    moire_cache: std::sync::Mutex<Vec<(u64, Arc<GpuImageEntry>)>>,
     noise_profiles: std::sync::Mutex<Vec<(u64, Arc<crate::effects::denoise::NoiseProfile>)>>,
     motion_grain: std::sync::Mutex<Vec<(u64, f32)>>,
     ping_pong_view: wgpu::TextureView,
@@ -610,6 +611,7 @@ impl GpuProcessor {
             motion_cache: std::sync::Mutex::new(Vec::new()),
             pixelate_cache: std::sync::Mutex::new(Vec::new()),
             denoise_cache: std::sync::Mutex::new(Vec::new()),
+            moire_cache: std::sync::Mutex::new(Vec::new()),
             noise_profiles: std::sync::Mutex::new(Vec::new()),
             motion_grain: std::sync::Mutex::new(Vec::new()),
             ping_pong_view,
@@ -1402,6 +1404,61 @@ impl GpuProcessor {
                 ),
                 false => crate::effects::denoise::opaque(enc, &input.texture_view, size),
             })?;
+        let entry = Arc::new(GpuImageEntry {
+            id: NEXT_GPU_IMAGE_ID.fetch_add(1, Ordering::Relaxed),
+            texture: output.texture.clone(),
+            texture_view: output.view.clone(),
+            gf_coeffs_view: input.gf_coeffs_view.clone(),
+            tone_base_view: input.tone_base_view.clone(),
+            haze_view: input.haze_view.clone(),
+            airlight_view: input.airlight_view.clone(),
+            is_raw: input.is_raw,
+            footage: input.footage,
+            needs: input.needs,
+            width: input.width,
+            height: input.height,
+            scale: input.scale,
+            transform_key: input.transform_key,
+            source_identity: input.source_identity,
+            noise_key: input.noise_key,
+        });
+        if let Some(key) = key {
+            if cache.len() >= GPU_IMAGE_CACHE_ENTRIES {
+                cache.remove(0);
+            }
+            cache.push((key, Arc::clone(&entry)));
+        }
+        Ok(Some(entry))
+    }
+
+    /// Moiré (false colour) reduction — fork feature, effects/moire.rs. Only
+    /// chroma changes, so the input's guided/tone maps stay valid.
+    pub fn moire_reduced(
+        &self,
+        input: &GpuImageEntry,
+        request: &RenderRequest,
+        mask_view: &wgpu::TextureView,
+    ) -> Result<Option<Arc<GpuImageEntry>>, String> {
+        let layers =
+            (request.mask_bitmaps.len() as u32).min(mask_view.texture().depth_or_array_layers());
+        let Some(moire) = crate::effects::moire::Moire::new(&request.adjustments, layers) else {
+            return Ok(None);
+        };
+        let mask_key = match moire.masked() {
+            true => request.mask_cache_key,
+            false => Some(0),
+        };
+        let key = mask_key
+            .filter(|_| !input.footage)
+            .map(|mask_key| moire.cache_key(input.id, mask_key, input.scale));
+        let mut cache = self.moire_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, entry)) = key.and_then(|key| cache.iter().find(|(k, _)| *k == key)) {
+            return Ok(Some(Arc::clone(entry)));
+        }
+        let size = (input.width, input.height);
+        let output = crate::render::gpu::compute::encode(&self.context, |enc| {
+            moire.encode(enc, &input.texture_view, size, input.scale, mask_view)
+        })?;
         let entry = Arc::new(GpuImageEntry {
             id: NEXT_GPU_IMAGE_ID.fetch_add(1, Ordering::Relaxed),
             texture: output.texture.clone(),
