@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use half::f16;
 use image::{ImageBuffer, Luma};
 
-use wgpu::util::{DeviceExt, TextureDataOrder};
+use crate::render::gpu::spill::SpillTextures;
+use wgpu::util::DeviceExt;
 
 use crate::adjustments::lut_processing::Lut;
 use crate::app::state::{AnalyticsConfig, AnalyticsJob, GpuImageEntry};
@@ -551,38 +552,38 @@ impl GpuProcessor {
             texture_binding_view_dimension: None,
         };
 
-        let ping_pong_texture = device.create_texture(&wgpu::TextureDescriptor {
+        let ping_pong_texture = device.create_large_texture(&wgpu::TextureDescriptor {
             label: Some("Ping Pong Texture"),
             ..reusable_texture_desc
         });
         let ping_pong_view = ping_pong_texture.create_view(&Default::default());
 
-        let sharpness_blur_texture = device.create_texture(&wgpu::TextureDescriptor {
+        let sharpness_blur_texture = device.create_large_texture(&wgpu::TextureDescriptor {
             label: Some("Sharpness Blur Texture"),
             ..reusable_texture_desc
         });
         let sharpness_blur_view = sharpness_blur_texture.create_view(&Default::default());
 
         let skin_fine_blur_view = device
-            .create_texture(&wgpu::TextureDescriptor {
+            .create_large_texture(&wgpu::TextureDescriptor {
                 label: Some("Skin Fine Blur Texture"),
                 ..reusable_texture_desc
             })
             .create_view(&Default::default());
         let skin_mid_blur_view = device
-            .create_texture(&wgpu::TextureDescriptor {
+            .create_large_texture(&wgpu::TextureDescriptor {
                 label: Some("Skin Mid Blur Texture"),
                 ..reusable_texture_desc
             })
             .create_view(&Default::default());
         let skin_broad_blur_view = device
-            .create_texture(&wgpu::TextureDescriptor {
+            .create_large_texture(&wgpu::TextureDescriptor {
                 label: Some("Skin Broad Blur Texture"),
                 ..reusable_texture_desc
             })
             .create_view(&Default::default());
 
-        let tile_output_texture = device.create_texture(&wgpu::TextureDescriptor {
+        let tile_output_texture = device.create_large_texture(&wgpu::TextureDescriptor {
             label: Some("Tile Output Texture"),
             size: clamped_tile_size,
             mip_level_count: 1,
@@ -653,7 +654,7 @@ impl GpuProcessor {
 
         let make_view = |label: &'static str, w: u32, h: u32| {
             device
-                .create_texture(&wgpu::TextureDescriptor {
+                .create_large_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
                     size: wgpu::Extent3d {
                         width: w,
@@ -1170,9 +1171,8 @@ impl GpuProcessor {
                 );
                 c.texture
             }
-            None => device.create_texture_with_data(
-                queue,
-                &wgpu::TextureDescriptor {
+            None => {
+                let texture = device.create_large_texture(&wgpu::TextureDescriptor {
                     label: Some("Full Mask Texture Array"),
                     size,
                     mip_level_count: 1,
@@ -1184,10 +1184,19 @@ impl GpuProcessor {
                         | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
                     texture_binding_view_dimension: None,
-                },
-                TextureDataOrder::MipMajor,
-                &data,
-            ),
+                });
+                queue.write_texture(
+                    texture.as_image_copy(),
+                    &data,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(width),
+                        rows_per_image: Some(height),
+                    },
+                    size,
+                );
+                texture
+            }
         };
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -1566,8 +1575,8 @@ impl GpuProcessor {
             texture_binding_view_dimension: None,
         };
         let device = &self.context.device;
-        let working_texture = device.create_texture(&descriptor("Working Output Texture"));
-        let output_texture = device.create_texture(&descriptor("Full Output Texture"));
+        let working_texture = device.create_large_texture(&descriptor("Working Output Texture"));
+        let output_texture = device.create_large_texture(&descriptor("Full Output Texture"));
         let output_texture_view = output_texture.create_view(&Default::default());
         let created = Arc::new(DisplayTextures {
             edited_frame_ready: std::sync::atomic::AtomicBool::new(false),
@@ -1702,7 +1711,7 @@ impl GpuProcessor {
         let texture = self
             .context
             .device
-            .create_texture(&wgpu::TextureDescriptor {
+            .create_large_texture(&wgpu::TextureDescriptor {
                 label: Some("High Precision Tile Output Texture"),
                 size: self.tile_output_size,
                 mip_level_count: 1,

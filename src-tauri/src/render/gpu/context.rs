@@ -440,7 +440,21 @@ pub fn mark_gpu_render() {
     LAST_GPU_RENDER.store(now_secs(), Ordering::Relaxed);
 }
 
-/// Drop the per-image GPU buffers. Returns true if anything was freed.
+/// Really hand dropped textures back to the driver. `write_texture` parks the
+/// upload in wgpu's pending writes, which keep the texture alive until the next
+/// submit; polling alone never frees it. A render that fails before submitting
+/// would hold its uploads until something else renders.
+pub fn reclaim_dropped_memory(device: &wgpu::Device, queue: &wgpu::Queue) {
+    queue.submit(std::iter::empty::<wgpu::CommandBuffer>());
+    let _ = device.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(std::time::Duration::from_millis(500)),
+    });
+}
+
+/// Drop the per-image GPU buffers. Returns true if any were cached. Always
+/// reclaims: after a failed render the caches are already empty, yet its
+/// uploads are still pending.
 pub fn release_gpu_memory(state: &AppState, reason: &str) -> bool {
     let had_processor = {
         let mut p = lock_or_reset(&state.gpu_processor, "GPU processor");
@@ -454,17 +468,14 @@ pub fn release_gpu_memory(state: &AppState, reason: &str) -> bool {
         had_cache |= c.is_some();
         *c = None;
     }
-    let freed = had_processor || had_cache;
-    if freed {
-        if let Some(ctx) = current_gpu_context(state) {
-            let _ = ctx.device.poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_millis(500)),
-            });
+    if let Some(ctx) = current_gpu_context(state) {
+        if let Some(compute) = ctx.compute.get() {
+            compute.release_pools();
         }
-        log::info!("Released GPU image memory ({})", reason);
+        reclaim_dropped_memory(&ctx.device, &ctx.queue);
     }
-    freed
+    log::info!("Released GPU image memory ({})", reason);
+    had_processor || had_cache
 }
 
 /// Background thread: free GPU buffers after `idle_secs` without any render.
@@ -521,4 +532,75 @@ pub fn capture_errors<T>(
         .or(invalid)
         .or(internal);
     (output, error)
+}
+
+#[cfg(test)]
+mod reclaim_tests {
+    use super::reclaim_dropped_memory;
+
+    #[test]
+    fn failed_render_uploads_are_freed() {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        else {
+            eprintln!("no GPU adapter; skipping");
+            return;
+        };
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                ..Default::default()
+            }))
+            .unwrap();
+        let allocated = || {
+            device
+                .generate_allocator_report()
+                .map(|report| report.total_allocated_bytes)
+        };
+        let Some(before) = allocated() else {
+            eprintln!("no allocator report on this backend; skipping");
+            return;
+        };
+
+        const SIDE: u32 = 2048;
+        const BYTES: u64 = SIDE as u64 * SIDE as u64 * 8;
+        let size = wgpu::Extent3d {
+            width: SIDE,
+            height: SIDE,
+            depth_or_array_layers: 1,
+        };
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Source Image"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        queue.write_texture(
+            texture.as_image_copy(),
+            &vec![0; BYTES as usize],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(SIDE * 8),
+                rows_per_image: None,
+            },
+            size,
+        );
+        drop(texture);
+
+        // What the release did before: poll without submitting.
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let polled = allocated().unwrap();
+        reclaim_dropped_memory(&device, &queue);
+        let reclaimed = allocated().unwrap();
+        eprintln!("before {before}, after poll {polled}, after reclaim {reclaimed}");
+        assert!(polled >= before + BYTES, "wgpu now frees on poll alone");
+        assert!(reclaimed < before + BYTES / 4);
+    }
 }

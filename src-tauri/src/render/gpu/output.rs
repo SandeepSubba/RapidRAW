@@ -4,7 +4,9 @@ use crate::app::state::{
 };
 use crate::render::analytics::{AnalyticsFrame, AnalyticsPixels};
 use crate::render::gpu::compute::Slot;
-use crate::render::gpu::context::{GpuContext, capture_errors, lock_or_reset, reset_render_state};
+use crate::render::gpu::context::{
+    GpuContext, capture_errors, lock_or_reset, reclaim_dropped_memory, reset_render_state,
+};
 use crate::render::gpu::display::{DisplayLayer, DisplayOutput, align_texture_dimension};
 use crate::render::gpu::pipelines::guided_needs;
 use crate::render::gpu::processor::{
@@ -78,6 +80,7 @@ fn checked(
         (_, Some(error)) => {
             log::error!("Discarding a GPU render that failed: {}", error);
             reset_render_state(state);
+            reclaim_dropped_memory(&context.device, &context.queue);
             Err(error.to_string())
         }
         (result, None) => result,
@@ -185,6 +188,40 @@ fn process_and_get_dynamic_image_inner(
     context: &GpuContext,
     state: &tauri::State<AppState>,
     source: &RenderSource,
+    request: RenderRequest,
+    caller_id: &str,
+    output_precision: RenderOutputPrecision,
+    display_output: Option<DisplayOutput>,
+    analytics_config: Option<AnalyticsConfig>,
+    texture_output: Option<&mut Option<Slot>>,
+    mask_pass: Option<&MaskPass>,
+    image_cache: Option<&std::sync::Mutex<Option<GpuImageCache>>>,
+) -> Result<DynamicImage, String> {
+    let result = render_dynamic_image(
+        context,
+        state,
+        source,
+        request,
+        caller_id,
+        output_precision,
+        display_output,
+        analytics_config,
+        texture_output,
+        mask_pass,
+        image_cache,
+    );
+    if result.is_err() {
+        // Its uploads and stages stay allocated until the next submit.
+        reclaim_dropped_memory(&context.device, &context.queue);
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_dynamic_image(
+    context: &GpuContext,
+    state: &tauri::State<AppState>,
+    source: &RenderSource,
     mut request: RenderRequest,
     caller_id: &str,
     output_precision: RenderOutputPrecision,
@@ -252,10 +289,7 @@ fn process_and_get_dynamic_image_inner(
         let old_processor = processor_lock.take();
         drop(old_processor);
 
-        let _ = context.device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(std::time::Duration::from_millis(500)),
-        });
+        reclaim_dropped_memory(device, queue);
 
         // Out of VRAM, wgpu hands back invalid textures instead of an error.
         // Catch that here so the broken processor is never cached (it would

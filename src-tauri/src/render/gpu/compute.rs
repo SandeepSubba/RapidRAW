@@ -13,6 +13,7 @@ use image::{DynamicImage, GenericImageView};
 use rayon::prelude::*;
 use wgpu::util::DeviceExt;
 
+use crate::render::gpu::spill::SpillTextures;
 use crate::adjustments::lut_processing::Lut;
 use crate::render::color_space::with_shader_prelude;
 use crate::render::gpu::context::GpuContext;
@@ -296,6 +297,12 @@ pub struct ComputePipelines {
 }
 
 impl ComputePipelines {
+    /// Drop the idle textures and buffers kept for reuse.
+    pub fn release_pools(&self) {
+        self.pool.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.buffers.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
     pub fn new(device: &wgpu::Device) -> Self {
         let entry = |binding: u32, ty: wgpu::BindingType| wgpu::BindGroupLayoutEntry {
             binding,
@@ -909,7 +916,7 @@ pub fn upload_image(context: &GpuContext, image: &DynamicImage) -> Slot {
         return slot;
     }
     let size = image.dimensions();
-    let texture = context.device.create_texture(&wgpu::TextureDescriptor {
+    let texture = context.device.create_large_texture(&wgpu::TextureDescriptor {
         label: Some("Source Image"),
         size: wgpu::Extent3d {
             width: size.0,
@@ -1014,7 +1021,7 @@ impl<'a> ComputeEncoder<'a> {
                 .map(|index| free.swap_remove(index))
         };
         let mut slot = reused.unwrap_or_else(|| {
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            let texture = self.device.create_large_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d {
                     width: size.0,

@@ -9,6 +9,7 @@ use rayon::prelude::*;
 use serde_json::Value;
 use wgpu::util::DeviceExt;
 
+use crate::render::gpu::spill::SpillTextures;
 use crate::masks::transform::{TransformParams, generate_edge_clamped_bitmap};
 use crate::render::adjustment_utils::is_tool_active;
 use crate::render::gpu::context::GpuContext;
@@ -1355,7 +1356,7 @@ pub fn render(
 
     let device = &context.device;
     let texture = |label: &'static str, w: u32, h: u32, mip_level_count: u32| {
-        device.create_texture(&wgpu::TextureDescriptor {
+        device.create_large_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {
                 width: w,
@@ -1414,7 +1415,7 @@ pub fn render(
     });
     let mask_texture = mask_view.texture();
     let blurred_masks = needs_mask.then(|| {
-        device.create_texture(&wgpu::TextureDescriptor {
+        device.create_large_texture(&wgpu::TextureDescriptor {
             label: Some("Motion Blur Mask Array"),
             size: mask_texture.size(),
             mip_level_count: 1,
@@ -1498,7 +1499,7 @@ pub fn render(
     let mut current: Option<usize> = None;
     for plan in &plans {
         let matte = plan.matte.as_ref().map(|matte| {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
+            let texture = device.create_large_texture(&wgpu::TextureDescriptor {
                 label: Some("Motion Blur Matte"),
                 size: wgpu::Extent3d {
                     width,

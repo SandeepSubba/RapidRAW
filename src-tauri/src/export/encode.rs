@@ -508,4 +508,47 @@ mod tests {
             assert_eq!(sampling, 0x11, "component {component} is subsampled");
         }
     }
+
+    /// `EXPORT_SAMPLE=<photo> cargo test --lib saves_a_real_photo -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn saves_a_real_photo() {
+        let source = std::env::var("EXPORT_SAMPLE").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let xmp = export_metadata::ExportXmp::from_metadata(
+            &crate::metadata::sidecar::load_sidecar(Path::new(&format!("{source}.rrdata"))),
+        );
+        let image = DynamicImage::ImageRgba16(ImageBuffer::from_fn(4614, 3076, |x, y| {
+            image::Rgba([(x * 14) as u16, (y * 21) as u16, (x * y) as u16, u16::MAX])
+        }));
+        let mut failed = Vec::new();
+        for (extension, dpi) in [("png", Some(96)), ("png", None), ("jpg", Some(96)), ("tif", Some(96))] {
+            let settings: ExportSettings = serde_json::from_value(serde_json::json!({
+                "jpegQuality": 85, "tiffBitDepth": 16, "colorSpace": "srgb",
+                "resize": null, "keepMetadata": true, "stripGps": false,
+                "filenameTemplate": null, "watermark": null, "dpi": dpi,
+            }))
+            .unwrap();
+            let output = dir.path().join(format!("out.{extension}"));
+            let start = std::time::Instant::now();
+            let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                save_image_with_metadata(&image, None, &output, &source, &xmp, &settings)
+            }));
+            let ok = matches!(saved, Ok(Ok(())));
+            let bytes = fs::read(&output).unwrap_or_default();
+            let model = exif_processing::read_exif(&bytes).and_then(|exif| {
+                exif.get_field(exif::Tag::Model, exif::In::PRIMARY)
+                    .map(|field| field.display_value().to_string())
+            });
+            eprintln!(
+                "{extension} dpi {dpi:?}: ok {ok}, {} MB, camera {model:?}, {:.2?}",
+                bytes.len() >> 20,
+                start.elapsed()
+            );
+            if !ok || (extension != "png" && model.is_none()) {
+                failed.push(extension);
+            }
+        }
+        assert!(failed.is_empty(), "failed: {failed:?}");
+    }
 }

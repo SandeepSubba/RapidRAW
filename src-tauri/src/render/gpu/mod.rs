@@ -7,3 +7,4 @@ pub mod pipelines;
 pub mod processor;
 #[cfg(test)]
 mod shader_check;
+pub mod spill;

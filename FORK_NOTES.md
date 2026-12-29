@@ -343,6 +343,19 @@ conflicted. How the fork fits:
   upstream's `dng_baseline` now takes the file bytes.
 - **GPU OOM guard** (`render/gpu/output.rs`): upstream added a `needs` argument to
   `build_guided_coeffs`; the call stays inside the fork's error scope.
+  A failed render must also call `reclaim_dropped_memory` (context.rs): wgpu's
+  pending writes keep dropped uploads alive until the next submit, so polling
+  alone frees nothing and the export retry ran out of memory again.
+- **System-memory textures** (`render/gpu/spill.rs`, Linux/Vulkan): NVIDIA's Linux
+  driver never moves images out of VRAM, so renders failed while Affinity held the
+  card. Large render textures go through `create_large_texture`, which puts them in
+  system memory when free VRAM (VK_EXT_memory_budget) would drop below 256 MB. Use
+  it for any new full-size texture on the render path. `ash` must stay on the
+  version wgpu-hal uses. Check by hand with the ignored test
+  `full_size_render_when_short` while another program fills the card.
+- **Affinity TIFFs** carry a 149 MB private tag that crashed PNG exports; upstream's
+  `MAX_COPIED_EXIF_BYTES` (v1.7.5) now skips it. Check a real file with the ignored
+  test `saves_a_real_photo` (`EXPORT_SAMPLE=<photo>`).
 - `rawler::Orientation::from_u16` now returns `Option` (culling.rs fixed).
 - Right panel: upstream's `rightPanels()` helper, with the fork's
   `!isScannerActive` guard; the beside-viewer layout is editor-only.
