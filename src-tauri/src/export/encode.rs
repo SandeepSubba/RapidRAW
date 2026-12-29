@@ -352,6 +352,10 @@ pub fn encode_image_to_bytes(
             let image_to_encode = if image.as_rgb32f().is_some() {
                 converted = DynamicImage::ImageRgb16(image.to_rgb16());
                 &converted
+            } else if image.as_rgba32f().is_some() {
+                // PNG has no float samples; keep the (cut-out) alpha at 16 bits.
+                converted = DynamicImage::ImageRgba16(image.to_rgba16());
+                &converted
             } else {
                 image
             };
@@ -410,6 +414,48 @@ mod tests {
     /// full-resolution chroma (4:4:4), and an embedded ICC profile. A quiet
     /// regression in any of these (say, from an encoder swap) would change
     /// shipped files without failing any other test.
+    /// Fork: a cut-out (transparent) export keeps its alpha in PNG and TIFF; an
+    /// opaque render still writes a plain RGB TIFF.
+    #[test]
+    fn cutout_alpha_survives_png_and_tiff() {
+        let transparent = DynamicImage::ImageRgba8(ImageBuffer::from_fn(8, 4, |x, _| {
+            image::Rgba([200, 100, 50, if x < 4 { 255 } else { 0 }])
+        }));
+        let opaque = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(8, 4, image::Rgba([1, 2, 3, 255])));
+        for (format, depth) in [("png", TiffBitDepth::Eight), ("tiff", TiffBitDepth::Eight), ("tiff", TiffBitDepth::Sixteen)] {
+            let settings = ExportSettings {
+                jpeg_quality: 90,
+                tiff_bit_depth: depth,
+                color_space: Default::default(),
+                hdr: false,
+                hdr_headroom: crate::render::hdr::Headroom::DEFAULT_STOPS,
+                resize: None,
+                border: None,
+                pad: None,
+                keep_metadata: false,
+                preserve_timestamps: false,
+                strip_gps: false,
+                filename_template: None,
+                watermark: None,
+                export_masks: false,
+                preserve_folders: false,
+                destination_type: None,
+                subfolder: None,
+                dpi: None,
+                on_conflict: None,
+                export_original: None,
+            };
+            let bytes = encode_image_to_bytes(&transparent, format, &settings, None, None).unwrap();
+            let decoded = image::load_from_memory(&bytes).unwrap().to_rgba8();
+            assert_eq!(decoded.get_pixel(0, 0)[3], 255, "{format}: kept area opaque");
+            assert_eq!(decoded.get_pixel(7, 0)[3], 0, "{format}: cut area transparent");
+            if format == "tiff" {
+                let plain = encode_image_to_bytes(&opaque, format, &settings, None, None).unwrap();
+                assert!(!image::load_from_memory(&plain).unwrap().color().has_alpha(), "opaque TIFF stays RGB");
+            }
+        }
+    }
+
     #[test]
     fn exported_jpegs_are_tagged_full_chroma_and_baseline() {
         let image = DynamicImage::ImageRgb8(ImageBuffer::from_fn(64, 48, |x, y| {

@@ -1,3 +1,4 @@
+pub mod cutout;
 pub mod encode;
 pub mod external_edit;
 pub mod gain_map;
@@ -19,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use image::{DynamicImage, ImageBuffer, Luma};
+use image::{DynamicImage, GrayImage, ImageBuffer, Luma};
 use serde_json::Value;
 use tauri::Emitter;
 use tauri::Manager;
@@ -73,7 +74,7 @@ fn process_image_for_export_pipeline(
     debug_tag: &str,
     renders: &[(RenderOptions, RenderOutputPrecision)],
     image_id: u64,
-) -> Result<Vec<DynamicImage>, String> {
+) -> Result<(Vec<DynamicImage>, Option<GrayImage>), String> {
     let anchored = crate::masks::anchor::anchored(
         js_adjustments,
         path,
@@ -100,9 +101,11 @@ fn process_image_for_export_pipeline(
         js_adjustments,
         &mask_definitions,
     );
-    let mask_bitmaps: Vec<ImageBuffer<Luma<u8>, Vec<u8>>> = mask_definitions
+    // One entry per mask container (fork): the cut-out alpha needs to know which
+    // container each bitmap came from; the renderer gets the produced ones as before.
+    let container_bitmaps: Vec<Option<GrayImage>> = mask_definitions
         .iter()
-        .filter_map(|def| {
+        .map(|def| {
             generate_mask_bitmap(
                 def,
                 img_w,
@@ -113,11 +116,14 @@ fn process_image_for_export_pipeline(
             )
         })
         .collect();
+    let cutout = crate::export::cutout::cutout_alpha(js_adjustments, &container_bitmaps);
+    let mask_bitmaps: Vec<ImageBuffer<Luma<u8>, Vec<u8>>> =
+        container_bitmaps.into_iter().flatten().collect();
 
     let lut_path = js_adjustments["lutPath"].as_str();
     let lut = lut_path.and_then(|p| get_or_load_lut(state, p).ok());
 
-    renders
+    let rendered = renders
         .iter()
         .map(|(render, output_precision)| {
             let mut all_adjustments =
@@ -155,7 +161,8 @@ fn process_image_for_export_pipeline(
                 }
             }
         })
-        .collect()
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok((rendered, cutout))
 }
 
 struct ExportImage {
@@ -194,7 +201,7 @@ fn process_image_for_export(
             crate::decode::image_loader::gain_layer_for(path, &settings, options.headroom)
         })
         .collect();
-    let rendered = if gains.iter().all(Option::is_none) {
+    let (rendered, cutout) = if gains.iter().all(Option::is_none) {
         process_image_for_export_pipeline(
             path,
             base_image,
@@ -209,11 +216,12 @@ fn process_image_for_export(
         )?
     } else {
         let mut rendered = Vec::with_capacity(renders.len());
+        let mut cutout = None;
         for (render, gain) in renders.iter().zip(&gains) {
             let gained = gain
                 .as_ref()
                 .and_then(|(layer, weight)| layer.apply(base_image, *weight));
-            rendered.extend(process_image_for_export_pipeline(
+            let (images, alpha) = process_image_for_export_pipeline(
                 path,
                 gained.as_ref().unwrap_or(base_image),
                 base_scale,
@@ -224,13 +232,22 @@ fn process_image_for_export(
                 "process_image_for_export",
                 std::slice::from_ref(render),
                 source_id("export", path, js_adjustments),
-            )?);
+            )?;
+            rendered.extend(images);
+            cutout = cutout.or(alpha);
         }
-        rendered
+        (rendered, cutout)
     };
-    let mut images = rendered.into_iter().map(|image| {
-        apply_export_geometry_and_watermark(image, export_settings, color_space)
-            .map(|(image, _)| image)
+    // Fork: masks marked "cut out" become the alpha of formats that carry one; the
+    // HDR gain-map render (second image) stays opaque.
+    let cutout = cutout.filter(|_| crate::export::cutout::format_supports_alpha(output_format));
+    let mut images = rendered.into_iter().enumerate().map(|(index, image)| {
+        apply_export_geometry_and_watermark(image, export_settings, color_space).map(
+            |(image, geometry)| match (&cutout, index) {
+                (Some(alpha), 0) => crate::export::cutout::apply_cutout(image, alpha, &geometry),
+                _ => image,
+            },
+        )
     });
 
     Ok(ExportImage {

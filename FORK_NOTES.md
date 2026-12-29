@@ -255,6 +255,11 @@ of `filterCriteria`. 41 files conflicted. How the fork fits:
 - Metadata panel is upstream's IPTC editor; the fork's EXIF creator editor is gone
   (`update_exif_fields` was removed upstream). Values typed into the old editor stay in
   the sidecar's EXIF block.
+- **Transparent export** (after the sync): photo masks get upstream's video
+  "cutout" scissors (MasksPanel, `isPhotoEdit`); `export/cutout.rs` turns the visible
+  cut-out masks into the alpha of PNG/WebP/TIFF/AVIF/JXL exports. The export pipeline
+  now keeps one mask bitmap slot per container (`container_bitmaps`) so the alpha
+  knows which mask is which; the renderer still gets only the produced bitmaps.
 
 ### upstream main 3bfbaa5e sync notes (v1.7.2 + 53)
 

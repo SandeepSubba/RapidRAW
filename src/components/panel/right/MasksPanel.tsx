@@ -95,7 +95,7 @@ import Text from '../../ui/Text';
 import { TEXT_COLOR_KEYS, TextColors, TextVariants, TextWeights } from '../../../types/typography';
 import { useEditorStore } from '../../../store/useEditorStore';
 import { useSettingsStore } from '../../../store/useSettingsStore';
-import { useBrushModes, useMaskCutout, useMaskTypes } from '../../../store/videoIntegration';
+import { useBrushModes, useMaskCutout, useMaskTypes, useVideoKind } from '../../../store/videoIntegration';
 import ToolTile, { ToolTileOverlay } from '../../ui/ToolTile';
 import { useProcessStore } from '../../../store/useProcessStore';
 import AiModelDownloadNotice from '../../ui/AiModelDownloadNotice';
@@ -1495,7 +1495,10 @@ function ContainerRow({
   onSubtractComponent,
 }: any) {
   const { t } = useTranslation();
-  const canCutout = useMaskCutout();
+  // Fork: photos can cut out too — on export to PNG, WebP, TIFF, AVIF or JPEG XL the
+  // masks marked with the scissors become the transparency (export/cutout.rs).
+  const isPhotoEdit = useVideoKind() === 'none';
+  const canCutout = useMaskCutout() || isPhotoEdit;
   const { setNodeRef: setDroppableRef, isOver } = useDroppable({
     id: container.id,
     data: { type: 'Container', item: container },
@@ -1680,7 +1683,7 @@ function ContainerRow({
                 ? 'text-accent'
                 : 'opacity-0 group-hover:opacity-100 hover:text-text-primary text-text-secondary',
             )}
-            data-tooltip={t('video.masks.cutoutHint')}
+            data-tooltip={isPhotoEdit ? t('editor.masks.cutoutExportHint') : t('video.masks.cutoutHint')}
             onClick={(e) => {
               e.stopPropagation();
               updateContainer(container.id, { cutout: !container.cutout });

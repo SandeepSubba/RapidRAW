@@ -6,7 +6,7 @@ use little_exif::ifd::ExifTagGroup;
 use little_exif::metadata::Metadata;
 use std::borrow::Cow;
 use std::io::{Cursor, Seek, Write};
-use tiff::encoder::colortype::{RGB8, RGB16, RGB32Float};
+use tiff::encoder::colortype::{RGB8, RGB16, RGB32Float, RGBA8, RGBA16, RGBA32Float};
 use tiff::encoder::{DirectoryEncoder, Rational, SRational, TiffEncoder, TiffValue};
 use tiff::tags::{ResolutionUnit, Tag, Type};
 
@@ -76,7 +76,35 @@ pub fn encode_tiff_with_metadata(
     let exif_ifd = write_sub_ifd(&mut encoder, metadata, ExifTagGroup::EXIF)?;
     let gps_ifd = write_sub_ifd(&mut encoder, metadata, ExifTagGroup::GPS)?;
 
+    // Fork: a cut-out export carries real transparency; write it as RGBA (unassociated
+    // alpha). Every other TIFF stays RGB, since renders are RGBA with an opaque alpha.
+    let transparent = crate::export::cutout::has_transparency(image);
+
+    macro_rules! write_rgba {
+        ($color:ty, $pixels:expr) => {{
+            let pixels = $pixels;
+            let mut image_encoder = encoder
+                .new_image::<$color>(width, height)
+                .map_err(|e| format!("Failed to start TIFF image: {}", e))?;
+            write_main_ifd(
+                image_encoder.encoder(),
+                metadata,
+                xmp,
+                exif_ifd,
+                gps_ifd,
+                icc_profile,
+            )?;
+            set_resolution(&mut image_encoder, dpi);
+            image_encoder
+                .write_data(pixels.as_raw())
+                .map_err(|e| format!("Failed to write TIFF pixel data: {}", e))?;
+        }};
+    }
+
     match samples {
+        TiffSamples::Eight if transparent => write_rgba!(RGBA8, image.to_rgba8()),
+        TiffSamples::Sixteen if transparent => write_rgba!(RGBA16, image.to_rgba16()),
+        TiffSamples::ThirtyTwoFloat if transparent => write_rgba!(RGBA32Float, image.to_rgba32f()),
         TiffSamples::Eight => {
             let pixels = image
                 .as_rgb8()

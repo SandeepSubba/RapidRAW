@@ -297,6 +297,12 @@ and dated.
 
 ## Export
 
+- **Transparent export (cut-outs)** — mark a mask with the scissors button in the
+  Masks panel and exports to PNG, WebP, TIFF, AVIF or JPEG XL keep only what the
+  marked masks cover; the rest is transparent (soft edges follow the mask's
+  feather). Several marked masks combine. JPEG stays opaque, and an export border
+  or padding stays opaque. The editor canvas doesn't preview the transparency.
+  (`export/cutout.rs`; TIFF switches to RGBA only when a pixel is transparent.)
 - **Embedded ICC profiles honoured on import** — JPEG/PNG/TIFF/WebP files tagged
   Adobe RGB, ProPhoto, Display P3 or any other matrix/TRC working space are
   converted to sRGB at decode time instead of having their numbers read as sRGB

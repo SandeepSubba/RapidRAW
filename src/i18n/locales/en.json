@@ -1022,7 +1022,8 @@
         "teeth": "Teeth Whitening"
       },
       "hideOverlay": "Hide mask overlay (O)",
-      "showOverlay": "Show mask overlay (O)"
+      "showOverlay": "Show mask overlay (O)",
+      "cutoutExportHint": "Cut out: exports keep only this mask and make the rest transparent (PNG, WebP, TIFF, AVIF, JPEG XL). JPEG stays opaque."
     },
     "metadata": {
       "camera": {
