@@ -41,6 +41,7 @@ interface CollageModalState {
 
 export interface MergeModalState {
   error: string | null;
+  isCancellingSave: boolean;
   isOpen: boolean;
   isProcessing: boolean;
   isUpdatingPreview: boolean;
@@ -53,6 +54,7 @@ export interface MergeModalState {
 
 const CLOSED_MERGE_MODAL_STATE: MergeModalState = {
   error: null,
+  isCancellingSave: false,
   isOpen: false,
   isProcessing: false,
   isUpdatingPreview: false,
@@ -148,6 +150,7 @@ export const MAX_VIEWER_SHARE = 0.6;
 export const DEFAULT_PORTRAIT_SPLIT = 0.5;
 const MIN_PORTRAIT_SPLIT = 0.2;
 const MAX_PORTRAIT_SPLIT = 0.8;
+export const MIN_RIGHT_PANEL_WIDTH = 260;
 export const MAX_PANEL_WIDTH = 600;
 export const MAX_TIMELINE_SHARE = 0.7;
 const DEFAULT_FILMSTRIP_COLUMNS = 2;
@@ -285,7 +288,10 @@ export function reconcileWorkspace(
 
   return {
     leftPanelWidth: savedWorkspace.leftPanelWidth || defaultWorkspace.leftPanelWidth,
-    rightPanelWidth: savedWorkspace.rightPanelWidth || defaultWorkspace.rightPanelWidth,
+    rightPanelWidth: Math.max(
+      savedWorkspace.rightPanelWidth || defaultWorkspace.rightPanelWidth,
+      MIN_RIGHT_PANEL_WIDTH,
+    ),
     leftTopHeight: savedWorkspace.leftTopHeight || defaultWorkspace.leftTopHeight,
     rightTopHeight: savedWorkspace.rightTopHeight || defaultWorkspace.rightTopHeight,
     panelLayout: sanitizedLayout,
@@ -481,8 +487,6 @@ export interface UIState {
   isWindowFullScreen: boolean;
   // The red tint the editor lays over the active mask's area. Off hides it so the
   // adjustment can be judged on the photo itself; the mask tools stay usable.
-  showMaskOverlay: boolean;
-  toggleMaskOverlay: () => void;
   isViewerOpen: boolean;
   isInstantTransition: boolean;
   isLayoutReady: boolean;
@@ -575,8 +579,6 @@ export const useUIStore = create<UIState>((set, get) => ({
   isImportViewActive: false,
   isFullScreen: false,
   isWindowFullScreen: false,
-  showMaskOverlay: true,
-  toggleMaskOverlay: () => set({ showMaskOverlay: !get().showMaskOverlay }),
   isViewerOpen: false,
   isInstantTransition: false,
   isLayoutReady: false,

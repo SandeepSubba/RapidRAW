@@ -1,4 +1,6 @@
-use crate::adjustments::lens_correction::{has_lens_selection, same_lens_selection};
+use crate::adjustments::lens_correction::{
+    has_lens_selection, keep_lens_scale, same_lens_selection,
+};
 use crate::decode::as_shot::AsShot;
 use crate::decode::formats::is_video_file;
 use crate::library::{file_ops, sidecars};
@@ -235,6 +237,8 @@ struct StoredMetadata {
     extra: serde_json::Map<String, Value>,
 }
 
+pub const SIDECAR_VERSION: u32 = 2;
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(from = "StoredMetadata", into = "StoredMetadata")]
 pub struct ImageMetadata {
@@ -248,7 +252,10 @@ pub struct ImageMetadata {
 }
 
 impl From<StoredMetadata> for ImageMetadata {
-    fn from(stored: StoredMetadata) -> Self {
+    fn from(mut stored: StoredMetadata) -> Self {
+        if stored.version < 2 {
+            keep_lens_scale(&mut stored.adjustments);
+        }
         let mut meta = Meta {
             rating: stored.rating,
             flag: stored.flag,
@@ -264,9 +271,9 @@ impl From<StoredMetadata> for ImageMetadata {
         meta_from_tags(&mut meta, stored.tags.unwrap_or_default());
         let mut adjustments = stored.adjustments;
         let mut snapshots = stored.snapshots;
-        migrate_fork_snapshots(&mut adjustments, &mut snapshots);
+        migrate_fork_snapshots(&mut adjustments, &mut snapshots, stored.version.max(1));
         ImageMetadata {
-            version: stored.version.max(1),
+            version: stored.version.max(SIDECAR_VERSION),
             meta,
             adjustments,
             exif: stored.exif,
@@ -281,7 +288,9 @@ impl From<StoredMetadata> for ImageMetadata {
 /// adjustments as `snapshots: [{ id, name, createdAt, state }]`. Move them into
 /// upstream's sidecar-level list (`{ id, name, at, adjustments }`) so they show in the
 /// new Snapshots section; the next save writes them in the new place only.
-fn migrate_fork_snapshots(adjustments: &mut Value, snapshots: &mut Vec<history::Snapshot>) {
+/// They were saved in this same sidecar, so they carry its format `version` (upstream
+/// v1.7.5 versions each snapshot so older edits keep their look when restored).
+fn migrate_fork_snapshots(adjustments: &mut Value, snapshots: &mut Vec<history::Snapshot>, version: u32) {
     let Some(old) = adjustments
         .as_object_mut()
         .and_then(|map| map.remove("snapshots"))
@@ -297,6 +306,7 @@ fn migrate_fork_snapshots(adjustments: &mut Value, snapshots: &mut Vec<history::
         }
         snapshots.push(history::Snapshot {
             id: id.to_string(),
+            version,
             name: entry.get("name").and_then(Value::as_str).unwrap_or("Snapshot").to_string(),
             at: entry.get("createdAt").and_then(Value::as_i64).unwrap_or_else(history::now_ms),
             adjustments: state.clone(),
@@ -333,7 +343,7 @@ impl From<ImageMetadata> for StoredMetadata {
 impl Default for ImageMetadata {
     fn default() -> Self {
         ImageMetadata {
-            version: 1,
+            version: SIDECAR_VERSION,
             meta: Meta::default(),
             adjustments: Value::Null,
             exif: None,

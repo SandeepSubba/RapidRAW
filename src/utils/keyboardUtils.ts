@@ -228,12 +228,6 @@ export const KEYBIND_DEFINITIONS: KeybindDefinition[] = [
     section: 'view',
   },
   {
-    action: 'toggle_mask_overlay',
-    description: 'settings.keybinds.actions.toggle_mask_overlay',
-    defaultCombo: ['KeyO'],
-    section: 'view',
-  },
-  {
     action: 'toggle_fullscreen',
     description: 'settings.keybinds.actions.toggle_fullscreen',
     defaultCombo: ['KeyF'],
@@ -481,6 +475,12 @@ export const KEYBIND_DEFINITIONS: KeybindDefinition[] = [
     action: 'toggle_black_white',
     description: 'settings.keybinds.actions.toggle_black_white',
     defaultCombo: ['KeyV'],
+    section: 'editing',
+  },
+  {
+    action: 'toggle_mask_overlay',
+    description: 'settings.keybinds.actions.toggle_mask_overlay',
+    defaultCombo: ['KeyO'],
     section: 'editing',
   },
   {

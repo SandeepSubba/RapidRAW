@@ -976,7 +976,7 @@ pub struct AppSettings {
     #[serde(default = "default_ai_gpu_acceleration")]
     pub ai_gpu_acceleration: bool,
     #[serde(default)]
-    pub ai_object_removal: bool,
+    pub ai_inpaint_mode: Option<String>,
     #[serde(default = "default_open_tree_sections")]
     pub open_tree_sections: Vec<String>,
     #[serde(default)]
@@ -1319,7 +1319,7 @@ impl Default for AppSettings {
             external_editor_format: None,
             adjustment_visibility: default_adjustment_visibility(),
             ai_gpu_acceleration: default_ai_gpu_acceleration(),
-            ai_object_removal: false,
+            ai_inpaint_mode: None,
             open_tree_sections: default_open_tree_sections(),
             copy_paste_settings: CopyPasteSettings::default(),
             raw_highlight_compression: Some(2.5),

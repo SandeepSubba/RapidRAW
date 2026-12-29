@@ -68,11 +68,12 @@ import {
   unmapUpdate,
   withKeyColor,
 } from '../../../utils/video/maskTracking';
+import { useProcessStore } from '../../../store/useProcessStore';
 import { useEditorStore, WgpuPhase } from '../../../store/useEditorStore';
 import { SAMPLE_SCREEN_SIZE, sampleRadius, useHslMixerPicker } from '../../../hooks/useHslMixerPicker';
 import { isPanelVisible, usableActivePanel, useUIStore } from '../../../store/useUIStore';
 import CompositionOverlays from './overlays/CompositionOverlays';
-import VideoCanvasOverlay from '../../video/VideoCanvasOverlay';
+import VideoCanvasOverlay, { useCanvasHover } from '../../video/VideoCanvasOverlay';
 import MaskTrackArea from '../../video/MaskTrackArea';
 import CropRotateArea from './overlays/CropRotateArea';
 import { RelightBasis } from './overlays/RelightLightShape';
@@ -156,7 +157,6 @@ interface ImageCanvasProps {
   onGenerateAiMask(id: string | null, start: Coord, end: Coord): void;
   onLiveMaskPreview?: (previewMaskDef: any) => void;
   onStampSource?(subMaskId: string): Promise<void> | void;
-  onQuickErase(subMaskId: string | null, startPoint: Coord, endpoint: Coord): void;
   onSelectAiSubMask(id: string | null): void;
   onSelectMask(id: string | null): void;
   onSelectAiPatchContainer?: (id: string | null) => void;
@@ -194,8 +194,7 @@ interface MaskOverlayProps {
   isToolActive: boolean;
   isSelected: boolean;
   showBrushStrokes?: boolean;
-  onMaskMouseEnter(): void;
-  onMaskMouseLeave(): void;
+  onHoverChange(isHovered: boolean): void;
   onPreviewUpdate?(id: string, subMask: Partial<SubMask>): void;
   onSelect(): void;
   onUpdate(id: string, subMask: Partial<SubMask>): void;
@@ -301,8 +300,9 @@ const interpolateLine = (start: Coord, end: Coord): Array<Coord> => {
   }));
 };
 
-const PatchMarkerIcon = ({ type, isLoading }: { type: Mask; isLoading: boolean }) => {
-  if (useDelayedLoading(isLoading)) return <Loader2 size={16} className="animate-spin" />;
+const PatchMarkerIcon = ({ type, containerId }: { type: Mask; containerId: string }) => {
+  if (useDelayedLoading(useProcessStore((s) => s.isAiTaskRunning(containerId))))
+    return <Loader2 size={16} className="animate-spin" />;
   if (type === Mask.Clone) return <Stamp size={16} />;
   if (type === Mask.Heal) return <Bandage size={16} />;
   if (type === Mask.Liquify) return <Spline size={16} />;
@@ -554,8 +554,7 @@ const MaskOverlay = memo(
     isToolActive,
     isSelected,
     showBrushStrokes = true,
-    onMaskMouseEnter,
-    onMaskMouseLeave,
+    onHoverChange,
     onPreviewUpdate,
     onSelect,
     onUpdate,
@@ -594,6 +593,10 @@ const MaskOverlay = memo(
       setP(newP);
       pRef.current = newP;
     }, []);
+
+    const setHovered = useCanvasHover(onHoverChange, !isToolActive && subMask.visible);
+    const onMaskMouseEnter = () => !isToolActive && setHovered(true);
+    const onMaskMouseLeave = () => !isToolActive && setHovered(false);
 
     const handleMaskTouchStart = useCallback(
       (e: any) => {
@@ -1520,7 +1523,6 @@ const ImageCanvas = memo(
     onGenerateAiMask,
     onLiveMaskPreview,
     onStampSource,
-    onQuickErase,
     onSelectAiSubMask,
     onSelectMask,
     onSelectAiPatchContainer,
@@ -1622,6 +1624,8 @@ const ImageCanvas = memo(
     const isRelightToolOpen = useUIStore(
       (state) => isPanelVisible(state, Panel.Adjustments) && state.collapsibleSectionsState.effects,
     );
+    const isMaskOverlayHidden = useEditorStore((state) => state.isMaskOverlayHidden);
+    const isMaskShapeDragging = useEditorStore((state) => state.isMaskShapeDragging);
     const setEditor = useEditorStore((state) => state.setEditor);
     const [draftGuideLine, setDraftGuideLine] = useState<{ p1: Coord; p2: Coord } | null>(null);
     const [localDragLines, setLocalDragLines] = useState<any[] | null>(null);
@@ -1740,7 +1744,6 @@ const ImageCanvas = memo(
         const container: AiPatch = {
           id: uuidv4(),
           invert: false,
-          isLoading: false,
           name: t(template.type === Mask.Heal ? 'editor.ai.patches.heal' : 'editor.ai.patches.clone', { count }),
           patchData: null,
           prompt: '',
@@ -1901,7 +1904,9 @@ const ImageCanvas = memo(
       return null;
     }, [adjustments.masks, shownPatches, activeMaskContainerId, activeAiPatchContainerId, isMasking, isAiEditing]);
 
-    const isActivePatchLoading = useDelayedLoading(!!(activeContainer as AiPatch | undefined)?.isLoading);
+    const isActivePatchLoading = useDelayedLoading(
+      useProcessStore((s) => !!activeContainer && s.isAiTaskRunning(activeContainer.id)),
+    );
 
     const activeSubMask = useMemo(() => {
       if (!activeContainer) {
@@ -1998,6 +2003,8 @@ const ImageCanvas = memo(
         activeSubMask?.type === Mask.Flow ||
         activeSubMask?.type === Mask.MatchBrush ||
         isDirectPatchActive);
+
+    const isLiveStroke = isLiquifyActive || isRetouchActive || (isMasking && isBrushActive && isMaskOverlayHidden);
 
     const activeLineFlow = activeSubMask?.type === Mask.Flow ? (activeSubMask?.parameters?.flow ?? 10) : undefined;
 
@@ -2197,7 +2204,6 @@ const ImageCanvas = memo(
               cx,
               cy,
               isAi,
-              isLoading: !!container.isLoading,
             });
           });
         });
@@ -3322,7 +3328,7 @@ const ImageCanvas = memo(
             if (stroke.offset) {
               commitCloneLines(stroke.id, lines, stroke.offset);
             }
-          } else if ((isLiquifyActive || isRetouchActive) && activeId) {
+          } else if (isLiveStroke && activeId) {
             const { scale } = imageRenderSize;
 
             const imageSpaceLine: DrawnLine = {
@@ -3348,6 +3354,7 @@ const ImageCanvas = memo(
             updateSubMask(activeId, {
               parameters: {
                 ...activeSubMask?.parameters,
+                ...strokeTransformParams,
                 lines: existingLines,
               },
             });
@@ -3394,10 +3401,10 @@ const ImageCanvas = memo(
         activeSubMask,
         isBrushActive,
         isCloneOrHealActive,
-        isLiquifyActive,
-        isRetouchActive,
+        isLiveStroke,
         commitCloneLines,
         activeLineFlow,
+        strokeTransformParams,
         isAiSubjectActive,
         imageRenderSize,
         cropX,
@@ -3559,11 +3566,7 @@ const ImageCanvas = memo(
           });
         }
 
-        if (activeSubMask?.type === Mask.QuickEraser && onQuickErase) {
-          onQuickErase(activeId, startPoint, endPoint);
-        } else if (activeSubMask?.type === Mask.AiSubject && onGenerateAiMask) {
-          onGenerateAiMask(activeId, startPoint, endPoint);
-        }
+        onGenerateAiMask(activeId, startPoint, endPoint);
         return;
       }
 
@@ -3659,7 +3662,6 @@ const ImageCanvas = memo(
       strokeTransformParams,
       isMasking,
       onGenerateAiMask,
-      onQuickErase,
       updateSubMask,
       effectiveImageDimensions,
       localInitialDrawParams,
@@ -3863,6 +3865,15 @@ const ImageCanvas = memo(
       cursorStyle,
     ]);
 
+    const handleShapeHoverChange = useCallback(
+      (isHovered: boolean) => {
+        setIsMaskHovered(isHovered);
+        const stage = maskViewGroupRef.current?.getStage();
+        if (!isHovered && stage) stage.container().style.cursor = '';
+      },
+      [setIsMaskHovered],
+    );
+
     const handleMaskInteractionStart = useCallback(
       (e?: any) => {
         if (isPlaybackRunning()) pausePlayback();
@@ -3891,9 +3902,8 @@ const ImageCanvas = memo(
     );
 
     const currentActiveSubMaskId = activeAiSubMaskId || activeMaskId;
-    const showMaskOverlay = useUIStore((s) => s.showMaskOverlay);
     const maskOpacity =
-      !showMaskOverlay || isShowingOriginal || isSliderDragging || isMaskInteractionActive
+      isShowingOriginal || (isSliderDragging && !isMaskShapeDragging) || isMaskInteractionActive
         ? 0
         : isDirectPatchActive
           ? (hoveredMarkerId === currentActiveSubMaskId && !isCloneOrHealActive) || isMaskControlHovered
@@ -4104,7 +4114,7 @@ const ImageCanvas = memo(
                               hidden={isShowingOriginal}
                               disabled={isToolActive}
                               getPointer={getCanvasPointer}
-                              setIsMaskHovered={setIsMaskHovered}
+                              setIsMaskHovered={handleShapeHoverChange}
                             />
                             {(isMasking || isAiEditing) &&
                               activeContainer &&
@@ -4146,8 +4156,7 @@ const ImageCanvas = memo(
                                     key={renderSubMask.id}
                                     onMaskInteractionEnd={handleMaskInteractionEnd}
                                     onMaskInteractionStart={handleMaskInteractionStart}
-                                    onMaskMouseEnter={() => !isToolActive && setIsMaskHovered(true)}
-                                    onMaskMouseLeave={() => !isToolActive && setIsMaskHovered(false)}
+                                    onHoverChange={handleShapeHoverChange}
                                     onPreviewUpdate={handlePreviewUpdate}
                                     onSelect={() =>
                                       isMasking ? onSelectMask(renderSubMask.id) : onSelectAiSubMask(renderSubMask.id)
@@ -4295,7 +4304,7 @@ const ImageCanvas = memo(
                           }}
                         >
                           <div className="p-1.5 rounded-full shadow-md transition-transform hover:scale-110 bg-surface/70 text-text-primary shadow-black/20">
-                            <PatchMarkerIcon type={m.type} isLoading={m.isLoading} />
+                            <PatchMarkerIcon type={m.type} containerId={m.containerId} />
                           </div>
                         </div>
                       );

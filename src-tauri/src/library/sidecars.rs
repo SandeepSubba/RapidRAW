@@ -766,6 +766,7 @@ pub(crate) fn update_metadata_for_paths(
         .par_iter()
         .filter_map(|path| {
             let (source_path, sidecar_path) = parse_virtual_path(path);
+            crate::metadata::xmp::adopt_changes(&source_path, &sidecar_path);
             let e = crate::metadata::sidecar::update_sidecar(&sidecar_path, &source_path, &update)
                 .err()?;
             log::error!("Failed to update sidecar for {}: {}", path, e);
@@ -883,6 +884,7 @@ pub(crate) fn virtual_copy(
 
     let default_json =
         serde_json::to_string_pretty(&ImageMetadata::default()).map_err(|e| e.to_string())?;
+    let primary_sidecar_path = crate::metadata::sidecar::get_primary_sidecar_path(&source_path);
 
     {
         let _layout = crate::metadata::sidecar::SIDECAR_LAYOUT_LOCK
@@ -898,7 +900,6 @@ pub(crate) fn virtual_copy(
         }
 
         // The library hides the original when only virtual copy sidecars exist.
-        let primary_sidecar_path = crate::metadata::sidecar::get_primary_sidecar_path(&source_path);
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -913,6 +914,7 @@ pub(crate) fn virtual_copy(
             Err(e) => return Err(e.to_string()),
         }
     }
+    crate::metadata::xmp::adopt_changes(&source_path, &primary_sidecar_path);
 
     crate::metadata::sidecar::update_sidecar(&new_sidecar_path, &source_path, |metadata| {
         metadata.snapshots.clear();

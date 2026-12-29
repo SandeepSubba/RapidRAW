@@ -261,7 +261,7 @@ export default function Editor({
 
   const isAndroid = osPlatform === 'android';
 
-  const { handleGenerateAiMask, handleQuickErase, handleStampSource } = useAiMasking();
+  const { handleGenerateAiMask, handleStampSource } = useAiMasking();
   const { setAdjustments, toggleCompare, selectCompareMode, handleZoomChange } = useEditorActions();
 
   const [crop, setCrop] = useState<Crop | null>(null);
@@ -514,6 +514,7 @@ export default function Editor({
   const isCropping = activePanel === Panel.Crop;
   const isMasking = activePanel === Panel.Masks;
   const isAiEditing = activePanel === Panel.Ai;
+  const isMaskOverlayHidden = useEditorStore((s) => s.isMaskOverlayHidden) && isMasking;
   const isExporting = activePanel === Panel.Export;
   useMaskAnchoring(isMasking, isAiEditing);
   const isVideoPlaying = useVideoPlaying();
@@ -1750,6 +1751,7 @@ export default function Editor({
 
   const handleLiveMaskPreview = useCallback(
     (maskDef: any) => {
+      if (isMaskOverlayHidden) return;
       let normalizedDef = maskDef;
       if (maskDef && !maskDef.adjustments) {
         normalizedDef = {
@@ -1760,7 +1762,7 @@ export default function Editor({
       }
       requestMaskOverlay(normalizedDef, useEditorStore.getState().adjustments, true);
     },
-    [requestMaskOverlay],
+    [isMaskOverlayHidden, requestMaskOverlay],
   );
 
   const handleSelectAiPatchContainer = useCallback(
@@ -2137,6 +2139,7 @@ export default function Editor({
       'lensDistortionEnabled',
       'lensTcaEnabled',
       'lensVignetteEnabled',
+      'lensNoZoomOut',
     ];
 
     const geometry: any = {};
@@ -2207,7 +2210,10 @@ export default function Editor({
       }
     }
 
-    requestMaskOverlay(isVideoPlaying ? null : maskDefForOverlay, useEditorStore.getState().adjustments);
+    requestMaskOverlay(
+      isVideoPlaying || isMaskOverlayHidden ? null : maskDefForOverlay,
+      useEditorStore.getState().adjustments,
+    );
   }, [
     overlayTriggerHash,
     requestMaskOverlay,
@@ -2216,6 +2222,7 @@ export default function Editor({
     activeAiPatchContainerId,
     imageRenderSize,
     isVideoPlaying,
+    isMaskOverlayHidden,
   ]);
 
   useEffect(() => {
@@ -3001,7 +3008,6 @@ export default function Editor({
               onSelectMaskContainer={handleSelectMaskContainer}
               onLiveMaskPreview={handleLiveMaskPreview}
               onStampSource={handleStampSource}
-              onQuickErase={handleQuickErase}
               onSelectAiSubMask={handleSelectAiSubMask}
               onSelectMask={handleSelectMask}
               onStraighten={handleStraighten}

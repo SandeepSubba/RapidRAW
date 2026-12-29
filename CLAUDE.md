@@ -93,6 +93,10 @@ Rules:
   upstream's. Speed edit (hold W) is off unless `speedEditEnabled`. Snapshots are
   upstream's sidecar-level list; old `adjustments.snapshots` migrate on read.
   See FORK_NOTES.md "v1.7.4 sync notes".
+- Upstream v1.7.5: the mask-overlay toggle (O) is upstream's `editor.isMaskOverlayHidden`
+  — the fork's UI-store duplicate is gone. Snapshots carry a `version`. Fork-only photo
+  cut-out export (scissors on a mask → alpha in PNG/WebP/TIFF/AVIF/JXL) lives in
+  export/cutout.rs. See FORK_NOTES.md "v1.7.5 sync notes".
 - The `claudecode` assistant provider shells out to the `claude` CLI (absolute
   path in settings); prompts go via stdin — never argv (E2BIG with mask-laden
   adjustments).

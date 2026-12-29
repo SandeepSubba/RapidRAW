@@ -208,6 +208,27 @@ npm run typecheck  # 0 errors since the v1.7 sync; the Vite/esbuild build
 npm start          # tauri dev — builds the Rust backend and launches the app
 ```
 
+### v1.7.5 sync notes (upstream main 7baf8921, v1.7.5 + 2)
+
+- **Mask overlay toggle**: upstream added its own (O key, `toggle_mask_overlay`, per-mask
+  eye in the mask list, `editor.isMaskOverlayHidden`). The fork's duplicate (UI-store
+  `showMaskOverlay`, header eye button in MasksPanel, second keybind entry) was removed
+  in favour of upstream's; the key and action name are unchanged.
+- **Snapshots** now carry a `version` (upstream: restore older edits with their look).
+  `migrate_fork_snapshots` stamps migrated fork snapshots with the sidecar's own format
+  version, since they were saved in that same file.
+- **AI patches** (useAiMasking): upstream rewrote erase/replace to update the photo the
+  task started on (`updateContainers`) and dropped quick erase (inpaint mode per erase).
+  Took upstream's; the fork's `amendAdjustments` helper stays for its other callers.
+- Kept fork behaviour on top of upstream changes: CropPanel rotate buttons still go
+  through `handleRotateWithSelection`; image navigation keeps the no-wrap setting with
+  upstream's "start at the first image when the current one is filtered out"; the
+  recursive-view Left/Right folder filter now skips path views like upstream's; the
+  metadata panel keeps the fork's `bodySetting` (de-duplicated make/model) with
+  upstream's `exifGps` + sidecar GPS merge; `type:negative` sits beside upstream's
+  `type:video` / `type:project`.
+- Index `SCHEMA_VERSION` unchanged upstream (2), fork stays 1002.
+
 ### v1.7.4 sync notes (upstream main 1ffa50dc, v1.7.4 + 41)
 
 Upstream v1.7.3/v1.7.4 and 41 commits past (+165): an index-backed photo library
