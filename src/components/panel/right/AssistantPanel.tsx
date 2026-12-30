@@ -1014,7 +1014,7 @@ async function buildRemovalPatch(
     currentAdjustments: { ...current, aiPatches: [...(current.aiPatches || []), patch] },
     patchDefinition: { ...patch, prompt },
     path: ctx.path,
-    useFastInpaint: !prompt,
+    mode: prompt ? 'generative' : 'fast',
     token: token || null,
   });
   patch.patchData = typeof json === 'string' ? JSON.parse(json) : json;

@@ -233,6 +233,9 @@ npm start          # tauri dev — builds the Rust backend and launches the app
 - **AI patches** (useAiMasking): upstream rewrote erase/replace to update the photo the
   task started on (`updateContainers`) and dropped quick erase (inpaint mode per erase).
   Took upstream's; the fork's `amendAdjustments` helper stays for its other callers.
+  `invoke_generative_replace_with_mask_def` now takes `mode` (fast/object/generative)
+  instead of `useFastInpaint`; the fork's assistant (`buildRemovalPatch`) calls it too.
+  tsc does not check `invoke` arguments, so compare command signatures after a sync.
 - Kept fork behaviour on top of upstream changes: CropPanel rotate buttons still go
   through `handleRotateWithSelection`; image navigation keeps the no-wrap setting with
   upstream's "start at the first image when the current one is filtered out"; the
