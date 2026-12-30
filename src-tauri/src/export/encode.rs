@@ -98,6 +98,11 @@ pub fn save_image_with_metadata(
         )?;
     }
 
+    // For the sidecar decision below. Checked before the HDR gain map, which
+    // adds an XMP packet of its own.
+    #[cfg(not(target_os = "android"))]
+    let has_embedded_xmp = exif_processing::has_embedded_xmp(&image_bytes);
+
     if let Some(hdr) = hdr {
         image_bytes = gain_map::attach(
             &image_bytes,
@@ -121,10 +126,6 @@ pub fn save_image_with_metadata(
         )?;
     }
 
-    // Kept for the sidecar decision below, since `image_bytes` is moved away.
-    #[cfg(not(target_os = "android"))]
-    let embedded_check = image_bytes.clone();
-
     #[cfg(not(target_os = "android"))]
     {
         if let Some(parent) = output_path.parent() {
@@ -135,13 +136,13 @@ pub fn save_image_with_metadata(
             .map_err(|e| format!("Failed to write file to '{}': {}", output_path.display(), e))?;
     }
 
-    // Formats that came out without an embedded keyword packet (AVIF, JXL, or a
-    // splice that failed) carry their keywords in a .xmp sidecar — the standard
+    // Exports that came out without an embedded XMP packet (AVIF, or a splice
+    // that failed) carry their metadata in a .xmp sidecar — the standard
     // fallback, and one every DAM reads. Written next to the export, since only
     // this side knows the output path.
     #[cfg(not(target_os = "android"))]
     if export_settings.keep_metadata
-        && !exif_processing::has_embedded_xmp(&embedded_check)
+        && !has_embedded_xmp
         && let Some(xmp) = export_metadata::export_xmp_packet(
             source_path_str.split("?vc=").next().unwrap_or(source_path_str),
             export_settings.strip_gps,
@@ -506,6 +507,45 @@ mod tests {
         for component in 0..component_count {
             let sampling = bytes[sof + 10 + component * 3 + 1];
             assert_eq!(sampling, 0x11, "component {component} is subsampled");
+        }
+    }
+
+    #[test]
+    fn xmp_file_is_written_only_when_the_photo_cannot_hold_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("DSCF4678.jpg");
+        DynamicImage::new_rgb8(16, 16).save(&source).unwrap();
+        // A title and no keywords, which used to leave a needless .xmp behind.
+        let mut metadata = crate::metadata::sidecar::ImageMetadata::default();
+        metadata.meta.title = "Suspender Buttons".to_string();
+        let xmp = export_metadata::ExportXmp::from_metadata(&metadata);
+        let settings: ExportSettings = serde_json::from_value(serde_json::json!({
+            "jpegQuality": 85, "tiffBitDepth": 16, "colorSpace": "srgb",
+            "resize": null, "keepMetadata": true, "stripGps": false,
+            "filenameTemplate": null, "watermark": null
+        }))
+        .unwrap();
+        let image = DynamicImage::new_rgb8(16, 16);
+        for (extension, sidecar) in [
+            ("jpg", false),
+            ("png", false),
+            ("webp", false),
+            ("tif", false),
+            ("jxl", false),
+            ("avif", true),
+        ] {
+            let output = dir.path().join(format!("export-{extension}.{extension}"));
+            save_image_with_metadata(
+                &image,
+                None,
+                &output,
+                source.to_str().unwrap(),
+                &xmp,
+                &settings,
+            )
+            .unwrap();
+            assert!(output.exists());
+            assert_eq!(output.with_extension("xmp").exists(), sidecar, "{extension}");
         }
     }
 

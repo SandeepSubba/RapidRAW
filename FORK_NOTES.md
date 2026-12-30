@@ -283,6 +283,8 @@ of `filterCriteria`. 41 files conflicted. How the fork fits:
 - **Export.** Upstream's `export_xmp_packet` (keyword export rules) and TIFF XMP in
   the encoder replace the fork's keyword packet builder; the fork's ".xmp next to the
   export" fallback for AVIF/JXL now uses `export_xmp_packet`.
+  The file is written only when the export holds no XMP packet at all (in practice
+  AVIF), not whenever the photo has no keywords.
 - **Kept fork behaviour** over upstream rewrites: per-batch worker sizing from free
   memory (`batch_workers`), GPU context teardown outside the lock, upload cached only
   after the OOM scope, fork Auto (with `base_look` for exposure, incl. match camera),

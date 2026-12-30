@@ -936,9 +936,9 @@ pub fn write_rrexif_sidecar(source_path_str: &str, target_image_path: &Path) -> 
 /// otherwise looks identical to success, and silently dropping keywords is
 /// worse than an extra file.
 pub fn has_embedded_xmp(image_bytes: &[u8]) -> bool {
-    image_bytes
-        .windows(11)
-        .any(|w| w == b"dc:subject>")
+    // Any packet counts, not just one with keywords: a photo without keywords
+    // still embeds its title and rating, and needs no extra file.
+    image_bytes.windows(8).any(|w| w == b"<rdf:RDF")
 }
 
 #[cfg(test)]
